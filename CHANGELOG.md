@@ -4,6 +4,8 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-21
+
 ### Added
 
 - All ten standard curves of ДСТУ 4145-2002. A certificate or key file that names its curve by OID used to be refused unless the curve had 191, 257 or 431 bits; the curves of 163, 167, 173, 179, 233, 307 and 367 bits are now read too.
@@ -40,6 +42,7 @@ The first release.
 
 Not yet proven: a test shift accepted by the fiscal server with a real key, the gate of milestone 0.2.
 
-[Unreleased]: https://github.com/butsyk/uakep/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/butsyk/uakep/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/butsyk/uakep/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/butsyk/uakep/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/butsyk/uakep/releases/tag/v0.1.0

@@ -1,6 +1,6 @@
 [project]
 name = "uakep"
-version = "0.1.1"
+version = "0.1.2"
 description = "Ukrainian qualified electronic signatures (КЕП, ДСТУ 4145-2002) in pure Python"
 readme = "README.md"
 license = "MIT"
