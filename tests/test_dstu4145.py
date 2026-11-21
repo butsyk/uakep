@@ -11,7 +11,14 @@ import random
 
 import pytest
 
-from uakep.curve import DSTU_PB_191, DSTU_PB_257, DSTU_PB_431, Curve, InvalidPointError
+from uakep.curve import (
+    DSTU_PB_191,
+    DSTU_PB_257,
+    DSTU_PB_431,
+    NAMED_CURVES,
+    Curve,
+    InvalidPointError,
+)
 from uakep.dstu4145 import (
     PrivateKey,
     PublicKey,
@@ -184,7 +191,7 @@ def test_standard_example_intermediate_point():
     )
 
 
-@pytest.mark.parametrize("curve", [DSTU_PB_191, DSTU_PB_257, DSTU_PB_431], ids=lambda c: c.name)
+@pytest.mark.parametrize("curve", list(NAMED_CURVES.values()), ids=lambda c: c.name)
 def test_round_trip_and_tampering(curve):
     rng = random.Random(curve.m)
     key = PrivateKey.generate(curve)

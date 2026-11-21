@@ -244,7 +244,57 @@ def _h(text: str) -> int:
     return int(text.replace(" ", ""), 16)
 
 
-# Named curves of ДСТУ 4145-2002 used in Ukrainian certificates.
+# The ten standard curves in a polynomial basis, as certificates and key files name them by
+# OID: table 7 of «Вимоги до структури об'єктних ідентифікаторів» (order № 1236/5/453 of
+# 20.08.2012). tests/data/oid-requirements holds the table; the tests compare each curve.
+DSTU_PB_163 = Curve(
+    BinaryField(163, (3, 6, 7)),
+    a=1,
+    b=_h("5 FF610846 2A2DC821 0AB40392 5E638A19 C1455D21"),
+    order=_h("4 00000000 00000000 0002BEC1 2BE2262D 39BCF14D"),
+    base=(
+        _h("2 E2F85F5D D74CE983 A5C42372 29DAF8A3 F35823BE"),
+        _h("3 826F008A 8C51D7B9 5284D9D0 3FF0E00C E2CD723A"),
+    ),
+    name="DSTU_PB_163",
+)
+
+DSTU_PB_167 = Curve(
+    BinaryField(167, (6,)),
+    a=1,
+    b=_h("6E E3CEEB23 0811759F 20518A09 30F1A431 5A827DAC"),
+    order=_h("3F FFFFFFFF FFFFFFFF FFFFB12E BCC7D7F2 9FF7701F"),
+    base=(
+        _h("7A 1F665378 6A681928 03910A3D 30B2A201 8B21CD54"),
+        _h("5F 49EB2678 1C0EC6B8 909156D9 8ED435E4 5FD59918"),
+    ),
+    name="DSTU_PB_167",
+)
+
+DSTU_PB_173 = Curve(
+    BinaryField(173, (1, 2, 10)),
+    a=0,
+    b=_h("1085 76C80499 DB2FC16E DDF6853B BB278F6B 6FB437D9"),
+    order=_h("800 00000000 00000000 00189B4E 67606E38 25BB2831"),
+    base=(
+        _h("4D4 1A619BCC 6EADF044 8FA22FAD 567A9181 D37389CA"),
+        _h("10B5 1CC12849 B234C75E 6DD2028B F7FF5C1C E0D991A1"),
+    ),
+    name="DSTU_PB_173",
+)
+
+DSTU_PB_179 = Curve(
+    BinaryField(179, (1, 2, 4)),
+    a=1,
+    b=_h("4A6E0 85652643 6F2F88DD 07A341E3 2D041845 72BEB710"),
+    order=_h("3FFFF FFFFFFFF FFFFFFFF FFB98196 0435FE5A B64236EF"),
+    base=(
+        _h("6BA06 FE51464B 2BD26DC5 7F48819B A9954667 022C7D03"),
+        _h("25FBC 363582DC EC065080 CA8287AA FF09788A 66DC3A9E"),
+    ),
+    name="DSTU_PB_179",
+)
+
 DSTU_PB_191 = Curve(
     BinaryField(191, (9,)),
     a=1,
@@ -257,6 +307,18 @@ DSTU_PB_191 = Curve(
     name="DSTU_PB_191",
 )
 
+DSTU_PB_233 = Curve(
+    BinaryField(233, (1, 4, 9)),
+    a=1,
+    b=_h("69 73B15095 675534C7 CF7E64A2 1BD54EF5 DD3B8A03 26AA936E CE454D2C"),
+    order=_h("100 00000000 00000000 00000000 0013E974 E72F8A69 22031D26 03CFE0D7"),
+    base=(
+        _h("3F CDA526B6 CDF83BA1 118DF35B 3C31761D 3545F327 28D003EE B25EFE96"),
+        _h("9C A8B57A93 4C54DEED A9E54A7B BAD95E3B 2E91C54D 32BE0B9D F96D8D35"),
+    ),
+    name="DSTU_PB_233",
+)
+
 DSTU_PB_257 = Curve(
     BinaryField(257, (12,)),
     a=0,
@@ -267,6 +329,48 @@ DSTU_PB_257 = Curve(
         _h("01 0686D41F F744D444 9FCCF6D8 EEA03102 E6812C93 A9D60B97 8B702CF1 56D814EF"),
     ),
     name="DSTU_PB_257",
+)
+
+DSTU_PB_307 = Curve(
+    BinaryField(307, (2, 4, 8)),
+    a=1,
+    b=_h("393C7 F7D53666 B5054B5E 6C6D3DE9 4F4296C0 C599E2E2 E241050D F18B6090 BDC90186 904968BB"),
+    order=_h(
+        "3FFFF FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF FFC079C2 F3825DA7 0D390FBB A588D460 4022B7B7"
+    ),
+    base=(
+        _h(
+            "216EE 8B189D29 1A022498 4C1E92F1 D16BF75C CD825A08 7A239B27 6D316774 3C52C02D 6E7232AA"
+        ),
+        _h(
+            "5D930 6BACD22B 7FAEB09D 2E049C6E 2866C5D1 677762A8 F2F2DC9A 11C7F7BE 8340AB22 37C7F2A0"
+        ),
+    ),
+    name="DSTU_PB_307",
+)
+
+DSTU_PB_367 = Curve(
+    BinaryField(367, (21,)),
+    a=1,
+    b=_h(
+        "43FC 8AD242B0 B7A6F3D1 627AD565 4447556B 47BF6AA4 A64B0C2A FE42CADA B8F93D92 394C79A7 "
+        "9755437B 56995136"
+    ),
+    order=_h(
+        "4000 00000000 00000000 00000000 00000000 00000000 009C300B 75A3FA82 4F22428F D28CE881 "
+        "2245EF44 049B2D49"
+    ),
+    base=(
+        _h(
+            "324A 6EDDD512 F08C49A9 9AE0D3F9 61197A76 413E7BE8 1A400CA6 81E09639 B5FE12E5 "
+            "9A109F78 BF4A3735 41B3B9A1"
+        ),
+        _h(
+            "1AB 597A5B44 77F59E39 539007C7 F977D1A5 67B92B04 3A49C6B6 1984C3FE 3481AAF4 54CD41BA "
+            "1F051626 442B3C10"
+        ),
+    ),
+    name="DSTU_PB_367",
 )
 
 DSTU_PB_431 = Curve(
@@ -293,4 +397,18 @@ DSTU_PB_431 = Curve(
     name="DSTU_PB_431",
 )
 
-NAMED_CURVES: dict[str, Curve] = {c.name: c for c in (DSTU_PB_191, DSTU_PB_257, DSTU_PB_431)}  # type: ignore[misc]
+NAMED_CURVES: dict[str, Curve] = {
+    c.name: c  # type: ignore[misc]
+    for c in (
+        DSTU_PB_163,
+        DSTU_PB_167,
+        DSTU_PB_173,
+        DSTU_PB_179,
+        DSTU_PB_191,
+        DSTU_PB_233,
+        DSTU_PB_257,
+        DSTU_PB_307,
+        DSTU_PB_367,
+        DSTU_PB_431,
+    )
+}

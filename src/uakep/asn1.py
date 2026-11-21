@@ -29,7 +29,8 @@ IIT_KEY_BITS = "1.3.6.1.4.1.19398.1.1.2.3"
 # Field degrees ДСТУ 4145-2002 allows for a curve spelled out in a certificate or key file.
 MIN_FIELD_DEGREE, MAX_FIELD_DEGREE = 163, 509
 
-# Named curves: the ten curves of ДСТУ 4145-2002 under the ГОСТ 34.311 and Купина arcs.
+# Named curves: the ten standard curves, numbered 0 to 9 in the order of their field degrees,
+# under the ГОСТ 34.311 and Купина arcs.
 _CURVE_SIZES = (163, 167, 173, 179, 191, 233, 257, 307, 367, 431)
 CURVE_OIDS: dict[str, str] = {}
 for _arc in ("1.2.804.2.1.1.1.1.3.1.1.2", "1.2.804.2.1.1.1.1.3.6.1.1.2"):
@@ -384,8 +385,6 @@ def curve_from_spec(spec: CurveSpec, *, little_endian: bool = True) -> Curve:
         name = CURVE_OIDS.get(oid)
         if name is None:
             raise UnsupportedError(f"unknown curve OID {oid}")
-        if name not in NAMED_CURVES:
-            raise UnsupportedError(f"curve {name} is not bundled with uakep")
         return NAMED_CURVES[name]
     ec = spec.chosen
     poly = ec["field"]["poly"]

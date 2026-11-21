@@ -1,7 +1,8 @@
 """Layer 2: binary curves, point arithmetic, compression.
 
 Known answers are published vectors for point addition, multiplication, compression and
-decompression on DSTU_PB_257.
+decompression on DSTU_PB_257. The ten named curves are compared with the official table that
+defines them (tests/data/oid-requirements).
 """
 
 import random
@@ -11,16 +12,16 @@ import pytest
 from uakep.curve import (
     DSTU_PB_191,
     DSTU_PB_257,
-    DSTU_PB_431,
     NAMED_CURVES,
     Curve,
     InvalidPointError,
 )
 from uakep.gf2m import BinaryField
 
-from .conftest import time_limit
+from .conftest import official_curves, time_limit
 
-CURVES = [DSTU_PB_191, DSTU_PB_257, DSTU_PB_431]
+CURVES = list(NAMED_CURVES.values())
+OFFICIAL = official_curves()
 C257 = DSTU_PB_257
 
 PUB_X = 0x00AFF3EE09CB429284985849E20DE5742E194AA631490F62BA88702505629A6589
@@ -34,6 +35,65 @@ def test_named_curve_parameters_are_consistent(curve):
     assert curve.mul(curve.order, curve.base) is None
     assert curve.is_valid_public_point(curve.base)
     assert NAMED_CURVES[curve.name] is curve
+
+
+def test_the_official_table_has_ten_curves_and_so_has_uakep():
+    assert sorted(OFFICIAL) == list(range(10))
+    assert [f"DSTU_PB_{row[0]}" for _, row in sorted(OFFICIAL.items())] == list(NAMED_CURVES)
+
+
+@pytest.mark.parametrize("number", range(10))
+def test_named_curves_are_the_official_ones(number):
+    m, ks, a, b, order, base = OFFICIAL[number]
+    curve = NAMED_CURVES[f"DSTU_PB_{m}"]
+    assert curve.name == f"DSTU_PB_{m}"
+    assert (curve.m, curve.ks, curve.a, curve.b, curve.order, curve.base) == (
+        m,
+        ks,
+        a,
+        b,
+        order,
+        base,
+    )
+
+
+def _is_prime(n: int) -> bool:
+    """Miller-Rabin with fixed bases; no curve arithmetic is involved."""
+    bases = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+    if n <= bases[-1]:
+        return n in bases
+    if any(n % p == 0 for p in bases):
+        return False
+    d, s = n - 1, 0
+    while d % 2 == 0:
+        d, s = d // 2, s + 1
+    for base in bases:
+        x = pow(base, d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def test_is_prime_helper():
+    primes = [n for n in range(2, 200) if all(n % d for d in range(2, n))]
+    assert [n for n in range(200) if _is_prime(n)] == primes
+    assert _is_prime(2**127 - 1) and not _is_prime(2**127 + 1)
+    assert not _is_prime(561) and not _is_prime(3215031751)  # Carmichael, strong pseudoprime
+
+
+@pytest.mark.parametrize("curve", CURVES, ids=lambda c: c.name)
+def test_named_curve_orders_are_prime_and_fit_the_curve(curve):
+    assert _is_prime(curve.order)
+    # The curve has 4 | #E when a = 0 and 2 | #E when a = 1, and #E is within 2*sqrt(2^m) of
+    # 2^m + 1 (Hasse). So the cofactor times the order must land in that window.
+    cofactor = 2 if curve.a else 4
+    assert (cofactor * curve.order - (1 << curve.m) - 1) ** 2 <= 4 << curve.m
 
 
 def test_contains_known_point():

@@ -10,7 +10,7 @@ from asn1crypto import core
 
 from uakep import asn1
 from uakep.asn1 import UnsupportedError
-from uakep.curve import DSTU_PB_257, DSTU_PB_431
+from uakep.curve import DSTU_PB_257, DSTU_PB_431, NAMED_CURVES
 from uakep.dstu4145 import PrivateKey
 from uakep.gost28147 import GOST28147
 from uakep.gost34311 import gost34311, key6_kdf
@@ -23,7 +23,7 @@ from uakep.keystore import (
     read_key6,
 )
 
-from .conftest import data_file
+from .conftest import data_file, official_curves
 
 KEY6 = data_file("dstu-engine", "Key-6.dat")
 # IIT's key identifiers, stored in Key-6.dat as attributes 1.3.6.1.4.1.19398.1.1.2.1 and .2.5
@@ -185,16 +185,26 @@ def test_pkcs8_rejects_other_algorithms_and_curves():
                 }
             ).dump()
         )
-    with pytest.raises(UnsupportedError, match="not bundled"):
-        private_keys_from_pkcs8(
-            _pkcs8(5, asn1.CurveSpec(name="named", value="1.2.804.2.1.1.1.1.3.1.1.2.0"))
-        )
     with pytest.raises(UnsupportedError, match="unknown curve"):
         private_keys_from_pkcs8(_pkcs8(5, asn1.CurveSpec(name="named", value="1.2.3.4")))
     with pytest.raises(KeyFileError):
         private_keys_from_pkcs8(_pkcs8(0, NAMED_257))  # d out of range
     with pytest.raises(KeyFileError):
         private_keys_from_pkcs8(b"\x30\x00")
+
+
+@pytest.mark.parametrize("arc", ["1.2.804.2.1.1.1.1.3.1.1.2", "1.2.804.2.1.1.1.1.3.6.1.1.2"])
+def test_named_curve_oids_follow_the_official_numbering(arc):
+    """Both arcs, ГОСТ 34.311 and Купина-256, number the ten curves as table 7 does."""
+    for number, (m, *_) in official_curves().items():
+        spec = asn1.CurveSpec(name="named", value=f"{arc}.{number}")
+        curve = asn1.curve_from_spec(spec)
+        assert curve is NAMED_CURVES[f"DSTU_PB_{m}"]
+        (key,) = private_keys_from_pkcs8(_pkcs8(5, spec))
+        assert key.curve is curve
+    assert len(asn1.CURVE_OIDS) == 20
+    with pytest.raises(UnsupportedError, match="unknown curve"):
+        asn1.curve_from_spec(asn1.CurveSpec(name="named", value=f"{arc}.10"))
 
 
 def test_pkcs8_attribute_key_needs_both_attributes():

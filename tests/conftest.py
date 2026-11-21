@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -75,6 +76,35 @@ def peer():
 @pytest.fixture(scope="session")
 def interop_rounds() -> int:
     return int(os.environ.get("UAKEP_INTEROP_ROUNDS", "30"))
+
+
+def official_curves() -> dict[int, tuple]:
+    """The ten standard curves of table 7 (tests/data/oid-requirements), by their OID number.
+
+    Each is ``(m, ks, a, b, order, (x, y))``, read from the official text and nothing else.
+    """
+    lines = data_file("oid-requirements", "table7.txt").decode().splitlines()
+
+    def number(text: str) -> int:
+        return int(text.replace(" ", ""), 16)  # the page wraps long numbers with spaces
+
+    curves = {}
+    for at, line in enumerate(lines):
+        if not line.endswith("(PB)"):
+            continue
+        m, *ks = (int(part) for part in lines[at + 2].strip("()").split(","))
+        assert line == f"m{m}(PB)", line
+        curve = re.fullmatch(r"A=([01]) B=([0-9A-Fa-f ]+) n=([0-9A-Fa-f ]+)", lines[at + 3])
+        base = re.fullmatch(r"X=([0-9A-Fa-f ]+) Y=([0-9A-Fa-f ]+)", lines[at + 4])
+        curves[int(lines[at + 1])] = (
+            m,
+            tuple(k for k in ks if k),  # a trinomial's row is padded with zeros
+            int(curve[1]),
+            number(curve[2]),
+            number(curve[3]),
+            (number(base[1]), number(base[2])),
+        )
+    return curves
 
 
 def certificate_for(key, template="DSTU_sign.cer"):

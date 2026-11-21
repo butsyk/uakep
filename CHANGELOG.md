@@ -4,6 +4,10 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Added
+
+- All ten standard curves of ДСТУ 4145-2002. A certificate or key file that names its curve by OID used to be refused unless the curve had 191, 257 or 431 bits; the curves of 163, 167, 173, 179, 233, 307 and 367 bits are now read too.
+
 ## [0.1.1] - 2026-11-14
 
 ### Fixed
