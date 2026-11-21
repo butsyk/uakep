@@ -19,7 +19,7 @@ from datetime import datetime
 from asn1crypto import core, x509
 
 from . import asn1, tsp
-from .asn1 import UnsupportedError
+from .asn1 import MALFORMED, UnsupportedError
 from .certificate import Certificate
 from .dstu4145 import PrivateKey
 from .gost34311 import gost34311
@@ -46,10 +46,6 @@ class SignatureError(ValueError):
 
 class _SignerNotFound(SignatureError):
     pass
-
-
-# What malformed bytes can raise while they are read, here or in asn1crypto.
-_MALFORMED = (ValueError, TypeError, KeyError, IndexError)
 
 
 @dataclass(frozen=True)
@@ -284,7 +280,7 @@ def _verify(signed: bytes, detached_content: bytes | None, *, timestamps: bool) 
         return _verify_signed_data(signed, detached_content, timestamps=timestamps)
     except (SignatureError, UnsupportedError):
         raise
-    except _MALFORMED as exc:
+    except MALFORMED as exc:
         raise SignatureError(f"cannot read the signed data: {exc}") from exc
 
 
@@ -367,7 +363,7 @@ def check_timestamp(
         return _check_timestamp(token, data, require_certificate=require_certificate)
     except (TimeStampError, UnsupportedError):
         raise
-    except _MALFORMED as exc:
+    except MALFORMED as exc:
         raise TimeStampError(f"cannot read the token: {exc}") from exc
 
 

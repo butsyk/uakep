@@ -13,11 +13,12 @@ import struct
 
 import pytest
 from asn1crypto import core
+from asn1crypto import keys as other_keys
 
 from uakep import asn1, cades
 from uakep.asn1 import UnsupportedError
 from uakep.cades import SigningKey
-from uakep.certificate import Certificate
+from uakep.certificate import Certificate, CertificateError
 from uakep.curve import DSTU_PB_257, DSTU_PB_431
 from uakep.dstu4145 import PrivateKey
 from uakep.gost28147 import GOST28147
@@ -32,7 +33,14 @@ from uakep.keystore import (
     read_pfx,
 )
 
-from .conftest import certificate_for, data_file
+from .conftest import (
+    certificate_for,
+    data_file,
+    edited_certificate,
+    off_curve_key,
+    set_extension,
+    set_public_key,
+)
 
 PFX = data_file("dstu-engine", "Key-6.pfx")
 JKS = data_file("dstu-engine", "key.jks")
@@ -260,6 +268,16 @@ def _data_safe(bags: list[bytes]) -> bytes:
     return _content_info(asn1.ID_DATA, core.OctetString(cades._seq(*bags)).dump())
 
 
+def _encrypted_safe(bags: list[bytes], password: bytes = b"pw") -> bytes:
+    """A safe whose bags are encrypted, as PKCS#12 files keep their certificates."""
+    algorithm, encrypted = _pbes2(password, cades._seq(*bags))
+    encrypted_data = cades._seq(
+        core.Integer(0).dump(),
+        cades._seq(_oid(asn1.ID_DATA), algorithm.dump(), cades._der(0x80, encrypted)),
+    )
+    return _content_info(asn1.ID_ENCRYPTED_DATA, encrypted_data)
+
+
 def _pfx(safes: list[bytes]) -> bytes:
     auth_safe = core.OctetString(cades._seq(*safes)).dump()
     return cades._seq(core.Integer(3).dump(), _content_info(asn1.ID_DATA, auth_safe))
@@ -270,11 +288,7 @@ def test_pfx_bag_kinds():
     cert_bag = asn1.CertBag({"cert_id": asn1.X509_CERTIFICATE, "cert_value": cert.der}).dump()
     sdsi_bag = asn1.CertBag({"cert_id": "1.2.840.113549.1.9.22.2", "cert_value": b"sdsi"}).dump()
     nested = cades._seq(_bag(asn1.KEY_BAG, _pkcs8(PrivateKey(DSTU_PB_257, 77))))
-    algorithm, encrypted = _pbes2(b"pw", cades._seq(_bag(asn1.CERT_BAG, cert_bag)))
-    encrypted_data = cades._seq(
-        core.Integer(0).dump(),
-        cades._seq(_oid(asn1.ID_DATA), algorithm.dump(), cades._der(0x80, encrypted)),
-    )
+    encrypted_safe = _encrypted_safe([_bag(asn1.CERT_BAG, cert_bag)])
     pfx = _pfx(
         [
             _data_safe(
@@ -286,7 +300,7 @@ def test_pfx_bag_kinds():
                     _bag("1.2.840.113549.1.12.10.1.5", core.OctetString(b"secret").dump()),
                 ]
             ),
-            _content_info(asn1.ID_ENCRYPTED_DATA, encrypted_data),
+            encrypted_safe,
             _content_info("1.2.840.113549.1.7.3", core.OctetString(b"x").dump()),  # skipped
         ]
     )
@@ -296,7 +310,7 @@ def test_pfx_bag_kinds():
     key = load_key(pfx, "pw")
     assert key.private_key.d == KEY.d and key.certificate == cert
     with pytest.raises(WrongPasswordError):
-        read_pfx(_pfx([_content_info(asn1.ID_ENCRYPTED_DATA, encrypted_data)]), "px")
+        read_pfx(_pfx([encrypted_safe]), "px")
 
 
 def test_pfx_damaged():
@@ -460,3 +474,185 @@ def test_pbes2_uses_the_containers_substitution_table():
         }
     ).dump()
     assert read_key_file(data, "pw")[0][0].d == KEY.d
+
+
+# -- keys of other algorithms beside the ДСТУ 4145 one ----------------------------------------
+
+EC, RSA = "1.2.840.10045.2.1", "1.2.840.113549.1.1.1"
+ONLY_OTHER_KEYS = rf"holds no ДСТУ 4145 key, only {EC}, {RSA}$".replace(".", r"\.")
+
+
+def _other_pkcs8(algorithm: str) -> bytes:
+    """A PKCS#8 key of another algorithm, laid out as OpenSSL and Java write it."""
+    if algorithm == EC:
+        return other_keys.PrivateKeyInfo(
+            {
+                "version": 0,
+                "private_key_algorithm": {
+                    "algorithm": "ec",
+                    "parameters": other_keys.ECDomainParameters(name="named", value="secp256r1"),
+                },
+                "private_key": other_keys.ECPrivateKey({"version": 1, "private_key": 0x1234}),
+            }
+        ).dump()
+    textbook = {
+        "version": 0,
+        "modulus": 3233,
+        "public_exponent": 17,
+        "private_exponent": 2753,
+        "prime1": 61,
+        "prime2": 53,
+        "exponent1": 53,
+        "exponent2": 49,
+        "coefficient": 38,
+    }
+    return other_keys.PrivateKeyInfo.wrap(other_keys.RSAPrivateKey(textbook), "rsa").dump()
+
+
+def _shrouded(plain: bytes, password: bytes = b"pw") -> bytes:
+    algorithm, encrypted = _pbes2(password, plain)
+    return asn1.EncryptedPrivateKeyInfo(
+        {"encryption_algorithm": algorithm, "encrypted_data": encrypted}
+    ).dump()
+
+
+def _cert_bag(cert: Certificate) -> bytes:
+    value = asn1.CertBag({"cert_id": asn1.X509_CERTIFICATE, "cert_value": cert.der}).dump()
+    return _bag(asn1.CERT_BAG, value)
+
+
+@pytest.mark.parametrize("oid", [EC, RSA])
+def test_a_lone_key_of_another_algorithm_is_unsupported(oid):
+    with pytest.raises(UnsupportedError, match=rf"not a ДСТУ 4145 private key \({oid}\)"):
+        read_key_file(_other_pkcs8(oid), "pw")
+
+
+def test_jks_passes_over_keys_of_other_algorithms():
+    cert = certificate_for(KEY)
+    store = _jks(
+        _key_entry(_protect(_other_pkcs8(EC), "pw"), [])
+        + _key_entry(_protect(_pkcs8(), "pw"), [cert.der])
+        + _key_entry(_protect(_other_pkcs8(RSA), "pw"), []),
+        3,
+    )
+    keys, certs = read_jks(store, "pw")
+    assert [k.d for k in keys] == [KEY.d] and certs == [cert.der]
+    key = load_key(store, "pw")
+    assert key.private_key.d == KEY.d and key.certificate == cert
+
+
+def test_jks_with_only_other_keys_is_unsupported():
+    entries = [_key_entry(_protect(_other_pkcs8(oid), "pw"), []) for oid in (RSA, EC, RSA)]
+    with pytest.raises(UnsupportedError, match=ONLY_OTHER_KEYS):
+        read_jks(_jks(b"".join(entries), 3), "pw")
+    with pytest.raises(WrongPasswordError):  # the password is still checked first
+        read_jks(_jks(entries[0], 1), "px")
+    assert read_jks(_jks(b"", 0), "pw") == ([], [])  # no keys at all is not an error here
+
+
+def test_pfx_passes_over_keys_of_other_algorithms():
+    cert = certificate_for(KEY)
+    nested = cades._seq(_bag(asn1.KEY_BAG, _other_pkcs8(EC)))
+    pfx = _pfx(
+        [
+            _data_safe(
+                [
+                    _bag(asn1.SHROUDED_KEY_BAG, _shrouded(_other_pkcs8(EC))),
+                    _bag(asn1.KEY_BAG, _other_pkcs8(RSA)),
+                    _bag(asn1.SAFE_CONTENTS_BAG, nested),
+                    _bag(asn1.SHROUDED_KEY_BAG, _shrouded(_pkcs8())),
+                    _cert_bag(cert),
+                ]
+            )
+        ]
+    )
+    keys, certs = read_pfx(pfx, "pw")
+    assert [k.d for k in keys] == [KEY.d] and certs == [cert.der]
+    key = load_key(pfx, "pw")
+    assert key.private_key.d == KEY.d and key.certificate == cert
+
+
+def test_pfx_with_only_other_keys_is_unsupported():
+    nested = cades._seq(_bag(asn1.KEY_BAG, _other_pkcs8(EC)))
+    bags = [
+        _bag(asn1.KEY_BAG, _other_pkcs8(RSA)),
+        _bag(asn1.SAFE_CONTENTS_BAG, nested),
+        _bag(asn1.SHROUDED_KEY_BAG, _shrouded(_other_pkcs8(RSA))),
+    ]
+    with pytest.raises(UnsupportedError, match=ONLY_OTHER_KEYS):
+        read_pfx(_pfx([_data_safe(bags)]), "pw")
+    with pytest.raises(WrongPasswordError):
+        read_pfx(_pfx([_data_safe(bags)]), "px")
+
+
+# -- damaged certificates inside a key file -----------------------------------------------------
+
+
+def _broken_usage(cert: Certificate) -> Certificate:
+    """The certificate with a key usage extension that cannot be read."""
+    return Certificate(
+        edited_certificate(cert.der, lambda tbs: set_extension(tbs, "2.5.29.15", b"\x01\x02"))
+    )
+
+
+def _broken_key(cert: Certificate) -> Certificate:
+    """The certificate, still for signing, with a public key that is no point on the curve."""
+    return Certificate(
+        edited_certificate(cert.der, lambda tbs: set_public_key(tbs, key=off_curve_key()))
+    )
+
+
+def test_load_key_passes_over_damaged_certificates():
+    good = certificate_for(KEY)
+    usage, key = _broken_usage(good), _broken_key(good)
+    with pytest.raises(CertificateError):
+        usage.can_sign  # noqa: B018
+    assert key.can_sign
+    with pytest.raises(CertificateError):
+        key.public_key  # noqa: B018
+
+    def pfx(*certs: Certificate) -> bytes:
+        return _pfx([_data_safe([*map(_cert_bag, certs), _bag(asn1.KEY_BAG, _pkcs8())])])
+
+    assert load_key(pfx(usage, key, good), "pw").certificate == good
+    with pytest.raises(KeyFileError, match="no signing certificate") as raised:
+        load_key(pfx(usage), "pw")
+    assert type(raised.value) is KeyFileError
+    with pytest.raises(KeyFileError, match="no key in the key file matches") as raised:
+        load_key(pfx(key), "pw")
+    assert type(raised.value) is KeyFileError
+
+
+def test_load_key_with_a_damaged_certificate_argument():
+    good = certificate_for(KEY)
+    with pytest.raises(CertificateError):
+        load_key(_pkcs8(), "pw", certificate=_broken_usage(good))
+    with pytest.raises(KeyFileError, match="no key in the key file matches"):
+        load_key(_pkcs8(), "pw", certificate=_broken_key(good))
+
+
+# -- whole containers for the damage tests (test_mutations.py) ----------------------------------
+
+
+def sample_pfx() -> bytes:
+    """A PKCS#12 file as CAs lay it out: keys in the open safe, certificates encrypted."""
+    keys = [
+        _bag(asn1.SHROUDED_KEY_BAG, _shrouded(_pkcs8())),
+        _bag(asn1.SHROUDED_KEY_BAG, _shrouded(_other_pkcs8(EC))),
+    ]
+    return _pfx([_data_safe(keys), _encrypted_safe([_cert_bag(certificate_for(KEY))])])
+
+
+def sample_jks() -> bytes:
+    """A Java KeyStore with a ДСТУ 4145 key, its certificate, and an RSA key beside them."""
+    cert = certificate_for(KEY)
+    entries = _key_entry(_protect(_pkcs8(), "pw"), [cert.der]) + _key_entry(
+        _protect(_other_pkcs8(RSA), "pw"), []
+    )
+    return _jks(entries, 2)
+
+
+def test_sample_containers_load():
+    for sample in (sample_pfx(), sample_jks()):
+        key = load_key(sample, "pw")
+        assert key.private_key.d == KEY.d and key.certificate == certificate_for(KEY)

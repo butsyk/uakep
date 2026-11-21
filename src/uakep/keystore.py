@@ -4,6 +4,9 @@ IIT Key-6.dat holds a PKCS#8 private key encrypted with ГОСТ 28147-89 (ECB) 
 from the password by 10 000 ГОСТ 34.311 hashes, plus a 4-byte ГОСТ MAC of the plaintext. The
 plaintext usually carries a second key in IIT attributes: its curve parameters big-endian, its
 private scalar as a bit-reversed BIT STRING.
+
+A PKCS#12 file or Java KeyStore may hold keys of other algorithms (ECDSA, RSA) beside the
+ДСТУ 4145 ones. Those are passed over; a file with no ДСТУ 4145 key at all is refused.
 """
 
 from __future__ import annotations
@@ -32,6 +35,21 @@ class KeyFileError(ValueError):
 
 class WrongPasswordError(KeyFileError):
     """The password does not open the key container."""
+
+
+class _OtherAlgorithm(UnsupportedError):
+    """A private key that is not a ДСТУ 4145 key."""
+
+    def __init__(self, algorithm: str) -> None:
+        super().__init__(f"not a ДСТУ 4145 private key ({algorithm})")
+        self.algorithm = algorithm
+
+
+def _need_a_dstu_key(keys: list[PrivateKey], others: list[str]) -> None:
+    """Refuse a container whose keys are all of other algorithms, and say which."""
+    if others and not keys:
+        found = ", ".join(sorted(set(others)))
+        raise UnsupportedError(f"the key file holds no ДСТУ 4145 key, only {found}")
 
 
 def password_candidates(password: str | bytes, *, prefer_utf8: bool = False) -> Iterator[bytes]:
@@ -97,7 +115,7 @@ def _keys_from_info(info: asn1.DstuPrivateKey) -> list[PrivateKey]:
     try:
         algorithm = info["algorithm"]["algorithm"].dotted
         if algorithm not in _KEY_ALGORITHMS:
-            raise UnsupportedError(f"not a ДСТУ 4145 private key ({algorithm})")
+            raise _OtherAlgorithm(algorithm)
         curve = asn1.curve_from_spec(info["algorithm"]["parameters"]["curve"])
         keys = [PrivateKey(curve, int.from_bytes(info["private_key"].native, "little"))]
         second = _attribute_key(info["attributes"])
@@ -167,6 +185,7 @@ def read_pfx(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
         safes = asn1.AuthenticatedSafe.load(auth_safe)
         keys: list[PrivateKey] = []
         certs: list[bytes] = []
+        others: list[str] = []
         for content_info in safes:
             kind = content_info["content_type"].dotted
             if kind == asn1.ID_DATA:
@@ -178,7 +197,8 @@ def read_pfx(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
                 )
             else:
                 continue
-            _read_bags(asn1.SafeContents.load(bags), password, keys, certs)
+            _read_bags(asn1.SafeContents.load(bags), password, keys, certs, others)
+        _need_a_dstu_key(keys, others)
     except (KeyFileError, UnsupportedError):
         raise
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -194,22 +214,31 @@ def _decrypt_any(algorithm, data: bytes, password) -> bytes:
     raise WrongPasswordError("wrong password, or the key file is damaged")
 
 
-def _read_bags(bags: asn1.SafeContents, password, keys: list, certs: list) -> None:
+def _read_bags(
+    bags: asn1.SafeContents, password, keys: list, certs: list, others: list[str]
+) -> None:
     for bag in bags:
         kind = bag["bag_id"].dotted
-        if kind == asn1.SHROUDED_KEY_BAG:
-            info = bag["bag_value"].parse(asn1.EncryptedPrivateKeyInfo)
-            keys.extend(
-                _decrypt_key(info["encryption_algorithm"], info["encrypted_data"].native, password)
-            )
-        elif kind == asn1.KEY_BAG:
-            keys.extend(_keys_from_info(bag["bag_value"].parse(asn1.DstuPrivateKey)))
+        if kind in (asn1.SHROUDED_KEY_BAG, asn1.KEY_BAG):
+            try:
+                keys.extend(_bag_keys(bag, password))
+            except _OtherAlgorithm as exc:
+                others.append(exc.algorithm)
         elif kind == asn1.CERT_BAG:
             cert_bag = bag["bag_value"].parse(asn1.CertBag)
             if cert_bag["cert_id"].dotted == asn1.X509_CERTIFICATE:
                 certs.append(cert_bag["cert_value"].native)
         elif kind == asn1.SAFE_CONTENTS_BAG:
-            _read_bags(bag["bag_value"].parse(asn1.SafeContents), password, keys, certs)
+            nested = bag["bag_value"].parse(asn1.SafeContents)
+            _read_bags(nested, password, keys, certs, others)
+
+
+def _bag_keys(bag: asn1.SafeBag, password) -> list[PrivateKey]:
+    """The keys in a key bag, plain or shrouded (encrypted)."""
+    if bag["bag_id"].dotted == asn1.KEY_BAG:
+        return _keys_from_info(bag["bag_value"].parse(asn1.DstuPrivateKey))
+    info = bag["bag_value"].parse(asn1.EncryptedPrivateKeyInfo)
+    return _decrypt_key(info["encryption_algorithm"], info["encrypted_data"].native, password)
 
 
 _JKS_MAGIC = b"\xfe\xed\xfe\xed"
@@ -231,6 +260,7 @@ def read_jks(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
         text = password.decode("utf-8") if isinstance(password, bytes | bytearray) else password
         keys: list[PrivateKey] = []
         certs: list[bytes] = []
+        others: list[str] = []
         for _ in range(reader.u32()):
             tag = reader.u32()
             reader.utf()  # alias
@@ -239,11 +269,15 @@ def read_jks(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
                 protected = reader.take(reader.u32())
                 for _ in range(reader.u32()):
                     certs.append(reader.certificate())
-                keys.extend(_jks_key(protected, text))
+                try:
+                    keys.extend(_jks_key(protected, text))
+                except _OtherAlgorithm as exc:
+                    others.append(exc.algorithm)
             elif tag == 2:
                 certs.append(reader.certificate())
             else:
                 raise KeyFileError(f"unknown Java KeyStore entry {tag}")
+        _need_a_dstu_key(keys, others)
     except (KeyFileError, UnsupportedError):
         raise
     except (ValueError, TypeError, KeyError, IndexError, UnicodeDecodeError) as exc:
@@ -343,6 +377,11 @@ def load_key(
     Reads IIT Key-6.dat, PKCS#12 (.pfx, .p12), Java KeyStore (.jks) and PKCS#8 files. Key-6.dat
     holds no certificate, so pass the signing certificate (a path, bytes or a Certificate);
     the other formats usually carry it. The certificate must allow signing.
+
+    Raises KeyFileError for a file that cannot be used (WrongPasswordError for the password),
+    UnsupportedError for a cipher or key algorithm uakep does not have, and CertificateError
+    for a ``certificate`` that cannot be read. A damaged certificate inside the key file is
+    passed over.
     """
     keys, cert_ders = read_key_file(_read(key_file), password)
     if certificate is not None:
@@ -359,17 +398,17 @@ def load_key(
         for der in cert_ders:
             try:
                 cert = Certificate(der)
+                if cert.can_sign:
+                    candidates.append(cert)
             except CertificateError:
                 continue
-            if cert.can_sign:
-                candidates.append(cert)
         if not candidates:
             raise KeyFileError("the key file holds no signing certificate; pass certificate=")
     public_keys = [(key, key.public_key()) for key in keys]
     for cert in candidates:
         try:
             wanted = cert.public_key
-        except UnsupportedError:
+        except (UnsupportedError, CertificateError):
             continue
         for key, public in public_keys:
             if public == wanted:

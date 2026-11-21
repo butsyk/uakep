@@ -151,6 +151,78 @@ def certificate_for(key, template="DSTU_sign.cer"):
     return Certificate(cert.dump())
 
 
+# Every public field of a Certificate that is read from its bytes.
+CERTIFICATE_FIELDS = (
+    "owner_name",
+    "drfo",
+    "edrpou",
+    "key_usage",
+    "can_sign",
+    "extended_key_usage",
+    "issuer_der",
+    "subject_key_identifier",
+    "authority_key_identifier",
+    "tsp_url",
+    "ocsp_url",
+    "public_key_algorithm",
+    "public_key",
+    "dke",
+    "signature_algorithm",
+    "tbs_der",
+    "signature",
+)
+
+
+def edited_certificate(der: bytes, edit) -> bytes:
+    """``der`` after ``edit(tbs)`` changed its TBSCertificate; the old signature stays on it."""
+    from uakep import asn1
+
+    cert = asn1.Certificate.load(der)
+    edit(cert["tbs_certificate"])
+    cert["tbs_certificate"] = asn1.TbsCertificate.load(cert["tbs_certificate"].dump())
+    fields = ("tbs_certificate", "signature_algorithm", "signature_value")
+    return asn1.Certificate({name: cert[name] for name in fields}).dump()
+
+
+def set_extension(tbs, oid: str, value: bytes) -> None:
+    """Add or replace the extension ``oid``; ``value`` is its content, well-formed or not."""
+    from asn1crypto import core, x509
+
+    class _Extension(core.Sequence):
+        _fields = [("extn_id", core.ObjectIdentifier), ("extn_value", core.OctetString)]  # noqa: RUF012
+
+    added = x509.Extension.load(_Extension({"extn_id": oid, "extn_value": value}).dump())
+    kept = [e for e in tbs["extensions"] if e["extn_id"].dotted != oid]
+    tbs["extensions"] = x509.Extensions([*kept, added])
+
+
+def set_public_key(tbs, *, algorithm: bytes | None = None, key: bytes | None = None) -> None:
+    """Replace the DER AlgorithmIdentifier or the DER BIT STRING of the certificate's key."""
+    from uakep import asn1, cades
+
+    spki = tbs["subject_public_key_info"]
+    tbs["subject_public_key_info"] = asn1.SubjectPublicKeyInfo.load(
+        cades._seq(algorithm or spki["algorithm"].dump(), key or spki["public_key"].dump())
+    )
+
+
+def off_curve_key() -> bytes:
+    """A DER BIT STRING for a key on DSTU_PB_257 whose x has no point on the curve."""
+    from asn1crypto import core
+
+    from uakep.curve import DSTU_PB_257, InvalidPointError
+
+    x = 2
+    while True:
+        try:
+            DSTU_PB_257.decompress(x)
+        except InvalidPointError:
+            break
+        x += 2
+    octets = core.OctetString(x.to_bytes(33, "little")).dump()
+    return bytes([0x03, len(octets) + 1, 0]) + octets
+
+
 def certificate_with_curve(m, k, a, b, order, base, template="DSTU_sign.cer"):
     """A ЦЗО test certificate whose key parameters spell out a curve over t^m + t^k + 1.
 

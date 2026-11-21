@@ -1,9 +1,17 @@
-"""Layer 13: damaged signed data fails cleanly.
+"""Layer 13: damaged input fails cleanly.
 
-Each official sample is damaged at random a few hundred times: a bit flipped, a byte replaced,
-bytes cut out, the end cut off. Whatever comes out, verify() must answer in time, and with a
-result, a SignatureError or an UnsupportedError: nothing else may escape. The damage is drawn
-from a fixed seed, so a failure can be replayed; UAKEP_MUTATION_ROUNDS sets how many per sample.
+Each sample is damaged at random a few hundred times: a bit flipped, a byte replaced, bytes
+cut out, the end cut off. Whatever comes out, uakep must answer in time, and with a result or
+one of the errors it documents: nothing else may escape.
+
+* Signed data: verify() gives a result, a SignatureError or an UnsupportedError.
+* Certificates: Certificate.load() and every field give a value, a CertificateError or an
+  UnsupportedError.
+* Key files: load_key() gives a key, a KeyFileError or an UnsupportedError, and a
+  CertificateError only for the certificate passed to it.
+
+The damage is drawn from a fixed seed, so a failure can be replayed; UAKEP_MUTATION_ROUNDS sets
+how many per sample.
 """
 
 import os
@@ -11,9 +19,29 @@ import random
 
 import pytest
 
-from uakep import SignatureError, UnsupportedError, verify
+from uakep import (
+    Certificate,
+    CertificateError,
+    KeyFileError,
+    SignatureError,
+    UnsupportedError,
+    asn1,
+    load_key,
+    verify,
+)
+from uakep.gost28147 import GOST28147
+from uakep.gost34311 import gost34311, key6_kdf
+from uakep.keystore import private_keys_from_pkcs8, read_key_file
 
-from .conftest import data_file, time_limit
+from .conftest import (
+    CERTIFICATE_FIELDS,
+    certificate_for,
+    data_file,
+    sample_tsa_certificate,
+    time_limit,
+)
+from .test_containers import KEY, _pkcs8, sample_jks, sample_pfx
+from .test_keystore import _make_key6
 
 ROUNDS = int(os.environ.get("UAKEP_MUTATION_ROUNDS", "250"))
 SAMPLES = [
@@ -62,3 +90,113 @@ def test_damaged_samples_fail_cleanly(folder, name):
             pytest.fail(f"{where}: {type(exc).__name__}: {exc}")
     # Damage is refused almost always; what still verifies sits in parts nothing signs.
     assert refused > verified, (refused, verified)
+
+
+def _rounds(good: bytes, seed: str):
+    """(where, damaged bytes) for each round, drawn from ``seed``."""
+    rng = random.Random(seed)
+    for round_number in range(ROUNDS):
+        at = rng.randrange(len(good))
+        kind, damaged = _damage(good, at, rng)
+        yield f"{seed}, round {round_number}, {kind} at byte {at}", damaged
+
+
+CERTIFICATES = {
+    "ЦЗО signer": lambda: data_file("czo", "DSTU_sign.cer"),
+    "ЦЗО Купина signer": lambda: Certificate.load(data_file("czo", "DSTU-7564_sign.cer")).der,
+    "tax TSA, its curve spelled out": lambda: sample_tsa_certificate().der,
+}
+
+
+def _unreadable_fields(der: bytes) -> list[str]:
+    """The fields that raise a documented error; ["all"] when no certificate can be made."""
+    try:
+        cert = Certificate.load(der)
+    except CertificateError:
+        return ["all"]
+    unreadable = []
+    for name in CERTIFICATE_FIELDS:
+        try:
+            getattr(cert, name)
+        except (CertificateError, UnsupportedError):
+            unreadable.append(name)
+    repr(cert)
+    return unreadable
+
+
+@pytest.mark.parametrize("name", CERTIFICATES)
+def test_damaged_certificates_fail_cleanly(name):
+    good = CERTIFICATES[name]()
+    assert _unreadable_fields(good) == []
+    whole = refused = 0
+    for where, damaged in _rounds(good, name):
+        try:
+            with time_limit(10):
+                unreadable = _unreadable_fields(damaged)
+        except BaseException as exc:
+            pytest.fail(f"{where}: {type(exc).__name__}: {exc}")
+        if unreadable:
+            refused += 1
+        else:
+            whole += 1
+    # Nothing here checks the issuer's signature, so damage to names and dates goes unseen.
+    assert refused > whole, (refused, whole)
+
+
+@pytest.fixture(scope="module")
+def key_files() -> dict[str, tuple[bytes, str, Certificate | None]]:
+    """name -> (key file, password, certificate to pass). Each loads while it is undamaged."""
+    # The PKCS#8 inside dstu-engine's Key-6.dat: two keys, the second in IIT attributes.
+    store = asn1.IitStore.load(data_file("dstu-engine", "Key-6.dat"))
+    body = store["data"].native
+    pad = store["header"]["params"]["pad"].native
+    plain = GOST28147(key6_kdf(b"tect4")).decrypt_ecb(body + pad)[: len(body)]
+    first, _second = private_keys_from_pkcs8(plain)
+    jks = data_file("dstu-engine", "key.jks")
+    jks_key = read_key_file(jks, "qwerty")[0][0]
+    return {
+        "PKCS#12": (sample_pfx(), "pw", None),
+        "Java KeyStore": (sample_jks(), "pw", None),
+        "dstu-engine key.jks": (jks, "qwerty", certificate_for(jks_key)),
+        "Key-6.dat": (_make_key6(plain, b"pw", gost34311), "pw", certificate_for(first)),
+        "PKCS#8 with IIT attributes": (plain, "", certificate_for(first)),
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["PKCS#12", "Java KeyStore", "dstu-engine key.jks", "Key-6.dat", "PKCS#8 with IIT attributes"],
+)
+def test_damaged_key_files_fail_cleanly(name, key_files, monkeypatch):
+    # One hash stands in for Key-6.dat's 10 000: the container logic is what is tested.
+    monkeypatch.setattr("uakep.keystore.key6_kdf", gost34311)
+    good, password, certificate = key_files[name]
+    assert load_key(good, password, certificate)
+    loaded = refused = 0
+    for where, damaged in _rounds(good, name):
+        try:
+            with time_limit(10):
+                load_key(damaged, password, certificate)
+            loaded += 1
+        except (KeyFileError, UnsupportedError):
+            refused += 1
+        except BaseException as exc:
+            pytest.fail(f"{where}: {type(exc).__name__}: {exc}")
+    assert refused > loaded, (refused, loaded)
+
+
+def test_damaged_certificate_argument_fails_cleanly():
+    """The certificate passed to load_key() may be damaged too; that is a CertificateError."""
+    good = certificate_for(KEY).der
+    assert load_key(_pkcs8(), "", certificate=good)
+    loaded = refused = 0
+    for where, damaged in _rounds(good, "certificate argument"):
+        try:
+            with time_limit(10):
+                load_key(_pkcs8(), "", certificate=damaged)
+            loaded += 1
+        except (CertificateError, KeyFileError, UnsupportedError):
+            refused += 1
+        except BaseException as exc:
+            pytest.fail(f"{where}: {type(exc).__name__}: {exc}")
+    assert refused > loaded, (refused, loaded)

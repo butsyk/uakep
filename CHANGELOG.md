@@ -8,6 +8,16 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 - All ten standard curves of ДСТУ 4145-2002. A certificate or key file that names its curve by OID used to be refused unless the curve had 191, 257 or 431 bits; the curves of 163, 167, 173, 179, 233, 307 and 367 bits are now read too.
 
+### Changed
+
+- `load_key()` reads a PKCS#12 file or Java KeyStore that also holds keys of other algorithms, such as ECDSA or RSA: it passes over them. One such key used to make the whole file unreadable. A file with no ДСТУ 4145 key at all raises `UnsupportedError` and names the algorithms it found.
+
+### Fixed
+
+- A damaged certificate raises `CertificateError` from whichever field is read. A broken extension or public key used to surface from `key_usage`, `tsp_url`, `public_key` and other fields as a plain `ValueError` or a `UnicodeDecodeError`.
+- `load_key()` passes over a damaged certificate inside a key file and uses the next one. It used to raise a plain `ValueError`.
+- `Certificate.drfo` and `Certificate.edrpou` are `None` for a subject that gives the field twice; they used to raise `AttributeError`.
+
 ## [0.1.1] - 2026-11-14
 
 ### Fixed

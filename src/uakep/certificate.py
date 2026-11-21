@@ -10,14 +10,18 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+from collections.abc import Callable
 from datetime import datetime
-from functools import cached_property
+from functools import cached_property, wraps
+from typing import TypeVar
 
 from asn1crypto import core, x509
 
 from . import asn1
-from .asn1 import UnsupportedError
+from .asn1 import MALFORMED, UnsupportedError
 from .dstu4145 import PublicKey
+
+_T = TypeVar("_T")
 
 # subjectDirectoryAttributes: РНОКПП (two OIDs in use) and ЄДРПОУ
 _DRFO_OIDS = ("1.2.804.2.1.1.1.11.1.4.1.1", "1.2.804.2.1.1.1.11.1.4.7.1")
@@ -43,8 +47,31 @@ def _to_der(data: bytes) -> bytes:
         raise CertificateError("not a certificate: neither DER, PEM nor base64") from exc
 
 
+def _field(read: Callable[[Certificate], _T]) -> cached_property[_T]:
+    """A field parsed when it is first read, then kept.
+
+    Damage inside an extension or the public key shows up only then. It is a CertificateError
+    there too, as it is in ``Certificate()``.
+    """
+
+    @wraps(read)
+    def guarded(self: Certificate) -> _T:
+        try:
+            return read(self)
+        except (CertificateError, UnsupportedError):
+            raise
+        except MALFORMED as exc:
+            raise CertificateError(f"cannot read the certificate: {exc}") from exc
+
+    return cached_property(guarded)
+
+
 class Certificate:
-    """A parsed certificate; ``der`` keeps the exact bytes it was read from."""
+    """A parsed certificate; ``der`` keeps the exact bytes it was read from.
+
+    Whatever is wrong with the bytes, a CertificateError says so: when the certificate is
+    made, or when the damaged field is first read.
+    """
 
     def __init__(self, der: bytes) -> None:
         self.der = bytes(der)
@@ -57,7 +84,7 @@ class Certificate:
             self.not_after: datetime = self._tbs["validity"]["not_after"].native
             self.subject: dict = dict(self._tbs["subject"].native)
             self.issuer: dict = dict(self._tbs["issuer"].native)
-        except (ValueError, TypeError, KeyError) as exc:
+        except MALFORMED as exc:
             raise CertificateError(f"cannot read the certificate: {exc}") from exc
 
     @classmethod
@@ -80,7 +107,7 @@ class Certificate:
     def owner_name(self) -> str | None:
         return self.subject.get("common_name")
 
-    @cached_property
+    @_field
     def _directory_attributes(self) -> dict[str, str]:
         ext = self._extensions.get("2.5.29.9")
         if ext is None:
@@ -98,23 +125,28 @@ class Certificate:
         for oid in _DRFO_OIDS:
             if oid in self._directory_attributes:
                 return self._directory_attributes[oid]
-        serial = self.subject.get("serial_number", "")
-        return serial[len("TINUA-") :] if serial.startswith("TINUA-") else None
+        return self._subject_code("serial_number", "TINUA-")
 
     @property
     def edrpou(self) -> str | None:
         """ЄДРПОУ (company code), if the certificate names a legal entity."""
         if _EDRPOU_OID in self._directory_attributes:
             return self._directory_attributes[_EDRPOU_OID]
-        org_id = self.subject.get("organization_identifier", "")
-        return org_id[len("NTRUA-") :] if org_id.startswith("NTRUA-") else None
+        return self._subject_code("organization_identifier", "NTRUA-")
+
+    def _subject_code(self, field: str, prefix: str) -> str | None:
+        """What follows ``prefix`` in a subject field. A field given twice is a list: no code."""
+        value = self.subject.get(field)
+        if isinstance(value, str) and value.startswith(prefix):
+            return value[len(prefix) :]
+        return None
 
     # -- what for, and when ----------------------------------------------------------------
 
     def is_valid_at(self, when: datetime) -> bool:
         return self.not_before <= when <= self.not_after
 
-    @cached_property
+    @_field
     def key_usage(self) -> frozenset[str]:
         ext = self._extensions.get("2.5.29.15")
         if ext is None:
@@ -125,7 +157,7 @@ class Certificate:
     def can_sign(self) -> bool:
         return bool(self.key_usage & {"digital_signature", "non_repudiation"})
 
-    @cached_property
+    @_field
     def extended_key_usage(self) -> frozenset[str]:
         ext = self._extensions.get("2.5.29.37")
         if ext is None:
@@ -139,12 +171,12 @@ class Certificate:
         """The issuer Name exactly as encoded, for IssuerAndSerialNumber and IssuerSerial."""
         return self._tbs["issuer"].dump()
 
-    @property
+    @_field
     def subject_key_identifier(self) -> bytes | None:
         ext = self._extensions.get("2.5.29.14")
         return core.OctetString.load(ext["extn_value"].contents).native if ext else None
 
-    @property
+    @_field
     def authority_key_identifier(self) -> bytes | None:
         ext = self._extensions.get("2.5.29.35")
         if ext is None:
@@ -162,18 +194,18 @@ class Certificate:
                 return location.native
         return None
 
-    @property
+    @_field
     def tsp_url(self) -> str | None:
         """The time-stamping service named in subjectInfoAccess."""
         return self._access_url("1.3.6.1.5.5.7.1.11", _AD_TIME_STAMPING)
 
-    @property
+    @_field
     def ocsp_url(self) -> str | None:
         return self._access_url("1.3.6.1.5.5.7.1.1", _AD_OCSP)
 
     # -- key and signature -----------------------------------------------------------------
 
-    @property
+    @_field
     def public_key_algorithm(self) -> str:
         return self._tbs["subject_public_key_info"]["algorithm"]["algorithm"].dotted
 
@@ -184,19 +216,19 @@ class Certificate:
         params = self._tbs["subject_public_key_info"]["algorithm"]["parameters"]
         return asn1.DstuParams.load(params.dump())
 
-    @cached_property
+    @_field
     def public_key(self) -> PublicKey:
         curve = asn1.curve_from_spec(self._dstu_params["curve"])
         bits = self._tbs["subject_public_key_info"]["public_key"].contents[1:]
         compressed = core.OctetString.load(bits).native
         return PublicKey.from_compressed(curve, int.from_bytes(compressed, "little"))
 
-    @property
+    @_field
     def dke(self) -> bytes | None:
         """The packed ДКЕ substitution table named with the key, if any."""
         return self._dstu_params["dke"].native
 
-    @property
+    @_field
     def signature_algorithm(self) -> str:
         return self._cert["signature_algorithm"]["algorithm"].dotted
 
@@ -204,7 +236,7 @@ class Certificate:
     def tbs_der(self) -> bytes:
         return self._tbs.dump()
 
-    @property
+    @_field
     def signature(self) -> bytes:
         """The issuer's ``r || s``, unwrapped from BIT STRING and OCTET STRING."""
         return core.OctetString.load(self._cert["signature_value"].contents[1:]).native

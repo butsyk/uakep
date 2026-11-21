@@ -38,8 +38,13 @@ for _arc in ("1.2.804.2.1.1.1.1.3.1.1.2", "1.2.804.2.1.1.1.1.3.6.1.1.2"):
         CURVE_OIDS[f"{_arc}.{_i}"] = f"DSTU_PB_{_m}"
 
 
+# What malformed bytes can raise while they are read, here or in asn1crypto. asn1crypto parses
+# lazily, so they surface where a field is first used, not where the bytes are loaded.
+MALFORMED = (ValueError, TypeError, KeyError, IndexError)
+
+
 class UnsupportedError(ValueError):
-    """Valid input that this version of uakep cannot handle (an unbundled curve, a cipher)."""
+    """Valid input that this version of uakep cannot handle (a cipher, another key algorithm)."""
 
 
 class Pentanomial(core.Sequence):
