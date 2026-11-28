@@ -163,6 +163,8 @@ class _Signing:
     def __init__(
         self, content: bytes, certificate: Certificate, sign_digest: Callable[[bytes], bytes]
     ) -> None:
+        if not certificate.can_sign:
+            raise CertificateError("the certificate is not for signing (see its key usage)")
         if certificate.subject_key_identifier is None:
             raise CertificateError("the certificate has no subjectKeyIdentifier to name the signer")
         self.content = as_bytes(content, "content")
@@ -269,17 +271,29 @@ def _certificates(signed_data: asn1.SignedData):
             continue
 
 
-def _find_signer(
+def _signer_candidates(
     signed_data: asn1.SignedData, signer_info: asn1.SignerInfo, more: Iterable[Certificate]
-) -> Certificate:
-    """The signer's certificate: in the signed data, else among ``more``."""
+) -> list[Certificate]:
+    """The certificates the signer identifier fits: those in the signed data, then ``more``.
+
+    More than one can fit: a certificate issued again for the same key keeps its key
+    identifier. One whose key identifier cannot be read fits no one.
+    """
     kind, value = _signer_identifier(signer_info["sid"])
+    candidates = []
     for cert in chain(_certificates(signed_data), more):
-        if kind == "ski" and cert.subject_key_identifier == value:
-            return cert
-        if kind == "issuer_serial" and (cert.issuer_der, cert.serial_number) == value:
-            return cert
-    raise _SignerNotFound("the signer's certificate is not in the signed data")
+        try:
+            if kind == "ski":
+                fits = cert.subject_key_identifier == value
+            else:
+                fits = (cert.issuer_der, cert.serial_number) == value
+        except CertificateError:
+            continue
+        if fits:
+            candidates.append(cert)
+    if not candidates:
+        raise _SignerNotFound("the signer's certificate is not in the signed data")
+    return candidates
 
 
 def verify(
@@ -348,10 +362,7 @@ def _verify_document(
     """The signature, then its time-stamps, then its signer's certificate."""
     sig = _verify_signature(signed, detached_content, ())
     stamp, unchecked = _signature_timestamps(sig.tokens, sig.value, trusted_tsa, tsa_certificates)
-    when = stamp.time if stamp else sig.signing_time
-    if when is not None and when.utcoffset() is None:  # a checked stamp's time has its zone
-        raise SignatureError("the signingTime attribute names no time zone")
-    _check_signer(sig.certificate, when, trusted)
+    _check_signer(sig.certificate, stamp.time if stamp else sig.signing_time, trusted)
     return Verified(
         sig.content, sig.certificate, sig.digest_algorithm, sig.signing_time, stamp, unchecked
     )
@@ -445,7 +456,7 @@ def _verify_signature(
     econtent = signed_data["encap_content_info"]
     content = econtent["content"].native
     content_type = econtent["content_type"].dotted
-    certificate = _find_signer(signed_data, signer_info, certificates)
+    candidates = _signer_candidates(signed_data, signer_info, certificates)
     digest_oid = signer_info["digest_algorithm"]["algorithm"].dotted
     signature_oid = signer_info["signature_algorithm"]["algorithm"].dotted
     attrs = signer_info["signed_attrs"]
@@ -469,14 +480,18 @@ def _verify_signature(
     if signature_oid not in _SIGNATURE_ALGORITHMS:
         raise UnsupportedError(f"signature algorithm {signature_oid}")
 
+    certificate = candidates[0]
     signing_time = None
-    if signed_attrs_der is None:
-        message = content
-    else:
-        _check_attributes(found, content, content_type, certificate, digest)
+    if signed_attrs_der is not None:
+        _check_attributes(found, content, content_type, digest)
+        certificate = _named_certificate(found, candidates)
         if asn1.ID_SIGNING_TIME in found:
             signing_time = x509.Time.load(found[asn1.ID_SIGNING_TIME][0].dump()).native
+            if not asn1.is_zoned(signing_time):
+                raise SignatureError("the signingTime attribute holds no time with a time zone")
         message = b"\x31" + signed_attrs_der[1:]  # the [0] IMPLICIT tag back to SET
+    else:
+        message = content
 
     if not certificate.public_key.verify(digest(message), signature):
         raise SignatureError("the signature does not match")
@@ -576,8 +591,6 @@ def _check_timestamp(
         raise TimeStampError(f"the TSA's signature: {exc}") from exc
     if tsp.ID_KP_TIME_STAMPING not in tsa.extended_key_usage:
         raise TimeStampError("the token's signer is not a time-stamping authority")
-    if tst.time.utcoffset() is None:
-        raise TimeStampError("the token's time names no time zone")
     if not tsa.is_valid_at(tst.time):
         raise TimeStampError("the TSA's certificate was not valid at the stamped time")
     problem = None if trusted is None else _issuer_problem(tsa, trusted, tst.time)
@@ -586,7 +599,7 @@ def _check_timestamp(
     return TimeStamp(tst.time, tst.serial_number, tst.policy, tst.digest_algorithm, tsa)
 
 
-def _check_attributes(found, content, content_type, certificate, digest) -> None:
+def _check_attributes(found, content, content_type, digest) -> None:
     if asn1.ID_MESSAGE_DIGEST not in found:
         raise SignatureError("signed attributes lack messageDigest")
     if core.OctetString.load(found[asn1.ID_MESSAGE_DIGEST][0].dump()).native != digest(content):
@@ -595,13 +608,25 @@ def _check_attributes(found, content, content_type, certificate, digest) -> None
         declared = core.ObjectIdentifier.load(found[asn1.ID_CONTENT_TYPE][0].dump()).dotted
         if declared != content_type:
             raise SignatureError("contentType attribute does not match the content")
-    if asn1.ID_SIGNING_CERTIFICATE_V2 in found:
-        ess = asn1.SigningCertificateV2.load(found[asn1.ID_SIGNING_CERTIFICATE_V2][0].dump())
-        first = ess["certs"][0]
-        algorithm = first["hash_algorithm"]
-        hash_oid = algorithm["algorithm"].dotted if algorithm.native else "2.16.840.1.101.3.4.2.1"
-        cert_digest = _DIGESTS.get(hash_oid)
-        if cert_digest is None:
-            raise UnsupportedError(f"signingCertificateV2 hash {hash_oid}")
-        if first["cert_hash"].native != cert_digest(certificate.der):
-            raise SignatureError("signingCertificateV2 names another certificate")
+
+
+def _named_certificate(found, candidates: list[Certificate]) -> Certificate:
+    """The candidate that the signingCertificateV2 attribute names; the first without one.
+
+    The attribute is signed and holds the hash of the signer's certificate, so it settles
+    which of several certificates with one signer identifier signed.
+    """
+    if asn1.ID_SIGNING_CERTIFICATE_V2 not in found:
+        return candidates[0]
+    ess = asn1.SigningCertificateV2.load(found[asn1.ID_SIGNING_CERTIFICATE_V2][0].dump())
+    first = ess["certs"][0]
+    algorithm = first["hash_algorithm"]
+    hash_oid = algorithm["algorithm"].dotted if algorithm.native else "2.16.840.1.101.3.4.2.1"
+    cert_digest = _DIGESTS.get(hash_oid)
+    if cert_digest is None:
+        raise UnsupportedError(f"signingCertificateV2 hash {hash_oid}")
+    named = first["cert_hash"].native
+    for candidate in candidates:
+        if cert_digest(candidate.der) == named:
+            return candidate
+    raise SignatureError("signingCertificateV2 names another certificate")

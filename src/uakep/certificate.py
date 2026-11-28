@@ -18,7 +18,7 @@ from typing import TypeVar
 from asn1crypto import core, x509
 
 from . import asn1
-from .asn1 import MALFORMED, UakepError, UnsupportedError, as_bytes
+from .asn1 import MALFORMED, UakepError, UnsupportedError, as_bytes, is_zoned
 from .dstu4145 import PublicKey
 
 _T = TypeVar("_T")
@@ -86,6 +86,8 @@ class Certificate:
             self.issuer: dict = dict(self._tbs["issuer"].native)
         except MALFORMED as exc:
             raise CertificateError(f"cannot read the certificate: {exc}") from exc
+        if self.not_before.utcoffset() is None or self.not_after.utcoffset() is None:
+            raise CertificateError("the certificate's validity dates name no time zone")
 
     @classmethod
     def load(cls, data: bytes) -> Certificate:
@@ -145,7 +147,7 @@ class Certificate:
 
     def is_valid_at(self, when: datetime) -> bool:
         """Whether ``when``, a datetime with a time zone, is inside the validity period."""
-        if not isinstance(when, datetime) or when.utcoffset() is None:
+        if not is_zoned(when):
             raise TypeError(
                 "is_valid_at() needs a datetime with a time zone, such as datetime.now(UTC)"
             )

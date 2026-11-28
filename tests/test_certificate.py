@@ -10,7 +10,7 @@ import base64
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
-from asn1crypto import core
+from asn1crypto import core, x509
 
 from uakep import asn1, cades
 from uakep.asn1 import UnsupportedError
@@ -388,3 +388,21 @@ def test_a_certificate_is_made_from_bytes_only():
             Certificate.load(wrong)
     for kind in (bytearray, memoryview):
         assert Certificate(kind(der)) == Certificate.load(kind(der)) == Certificate(der)
+
+
+@pytest.mark.parametrize(
+    ("not_before", "not_after"),
+    [(b"20240303220000", b"20260303220000Z"), (b"20240303220000Z", b"20260303220000")],
+    ids=["not-before", "not-after"],
+)
+def test_validity_dates_without_a_time_zone_are_refused(not_before, not_after):
+    """RFC 5280 wants them in UTC. With no zone they cannot be compared with any time, and
+    is_valid_at() used to fail with Python's own TypeError."""
+
+    def local_time(tbs):
+        dates = cades._seq(cades._der(0x18, not_before), cades._der(0x18, not_after))
+        tbs["validity"] = x509.Validity.load(dates)
+
+    damaged = edited_certificate(data_file("czo", "DSTU_sign.cer"), local_time)
+    with pytest.raises(CertificateError, match=r"^the certificate's validity dates name no time"):
+        Certificate(damaged)

@@ -219,13 +219,16 @@ def test_a_damaged_trusted_certificate_is_a_certificate_error(damage):
 # -- the signer's own certificate -----------------------------------------------------------
 
 
-def test_the_signer_certificate_must_allow_signing():
+def test_the_signer_certificate_must_allow_signing(monkeypatch):
     def agreement_only(tbs):
         set_extension(tbs, "2.5.29.15", x509.KeyUsage({"key_agreement"}).dump())
 
     cert = _edited(certificate_for(KEY), agreement_only)
+    with monkeypatch.context() as patch:  # sign() refuses such a certificate, as verify() does
+        patch.setattr(Certificate, "can_sign", True)
+        signed = _sign(cert)
     with pytest.raises(SignatureError, match=r"is not for signing \(see its key usage\)$"):
-        cades.verify(_sign(cert))
+        cades.verify(signed)
 
 
 def test_the_signer_must_be_valid_at_the_stamped_time():
@@ -243,15 +246,22 @@ def test_the_signer_must_be_valid_at_its_signing_time():
     assert cades.verify(_sign(cert)).signing_time is None  # no time known: nothing to compare
 
 
-def test_a_signing_time_without_a_time_zone_dates_nothing():
-    """RFC 5652 wants signingTime in UTC. One with no zone at all cannot be compared."""
-    local_time = core.GeneralizedTime.load(b"\x18\x0e20250501000000")
+@pytest.mark.parametrize(
+    "written", [b"20250501000000", b"00000501000000Z"], ids=["no-zone", "year-0"]
+)
+def test_a_signing_time_must_have_a_time_zone(written):
+    """RFC 5652 wants signingTime in UTC. With no zone, or in the year 0, it dates nothing.
+
+    It is refused where it is read: also when a checked stamp dates the signature, so that
+    Verified.signing_time is always a time that can be compared.
+    """
+    odd = core.GeneralizedTime.load(bytes([0x18, len(written)]) + written)
     cert = certificate_for(KEY, valid=LOCAL_TSA_YEARS)
-    with pytest.raises(SignatureError, match=r"^the signingTime attribute names no time zone$"):
-        cades.verify(_sign(cert, signing_time=local_time))
-    # with a checked stamp, the stamp dates the signature and the signingTime is only reported
-    stamped = cades.verify(_sign(cert, signing_time=local_time, tsa=LocalTsa(TSA_KEY)))
-    assert stamped.signing_time == datetime(2025, 5, 1) and stamped.timestamp
+    refused = r"^the signingTime attribute holds no time with a time zone$"
+    with pytest.raises(SignatureError, match=refused):
+        cades.verify(_sign(cert, signing_time=odd))
+    with pytest.raises(SignatureError, match=refused):
+        cades.verify(_sign(cert, signing_time=odd, tsa=LocalTsa(TSA_KEY)))
 
 
 def test_a_checked_stamp_outranks_the_signing_time():

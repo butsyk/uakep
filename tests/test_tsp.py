@@ -93,6 +93,27 @@ def test_unreadable_response(garbage):
         tsp.token_from_response(garbage)
 
 
+@pytest.mark.parametrize(
+    "written", [b"20200721073728", b"00000721073728Z"], ids=["no-zone", "year-0"]
+)
+def test_read_tst_info_needs_a_time_with_a_time_zone(written):
+    """RFC 3161 wants genTime in UTC. With no zone, or in the year 0, it dates nothing."""
+    info = rfc3161.TSTInfo(
+        {
+            "version": "v1",
+            "policy": "1.2.804.2.1.1.1.2.3.1",
+            "message_imprint": {
+                "hash_algorithm": {"algorithm": asn1.GOST34311},
+                "hashed_message": b"\x00" * 32,
+            },
+            "serial_number": 1,
+            "gen_time": core.GeneralizedTime.load(bytes([0x18, len(written)]) + written),
+        }
+    )
+    with pytest.raises(TimeStampError, match=r"^the token holds no time with a time zone$"):
+        tsp.read_tst_info(info.dump())
+
+
 @pytest.mark.parametrize("answer", ["<html>Bad Gateway</html>", None, 5])
 def test_a_response_that_is_not_bytes_is_the_callers_mistake(answer):
     """post() must return the response body: not its text, and not the HTTP client's object."""

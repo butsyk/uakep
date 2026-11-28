@@ -18,7 +18,14 @@ from uakep.curve import DSTU_PB_257
 from uakep.dstu4145 import PrivateKey
 from uakep.gost34311 import gost34311
 
-from .conftest import certificate_for, certificate_with_curve, data_file, time_limit
+from .conftest import (
+    certificate_for,
+    certificate_with_curve,
+    data_file,
+    edited_certificate,
+    set_extension,
+    time_limit,
+)
 
 TAX = ["receipt.xml.signed", "zreport.xml.signed", "state-request.json.signed"]
 CZO_ENVELOPED = [
@@ -160,6 +167,19 @@ def test_certificate_without_key_id_cannot_sign():
         cades.build_signed_data(b"x", no_ski, KEY.sign)
 
 
+def test_a_certificate_that_is_not_for_signing_cannot_sign():
+    """verify() refuses such a signer, so sign() does not make its signature."""
+    template = Certificate.load(data_file("czo", "DSTU_encryption.cer"))  # ЦЗО's, for encryption
+    assert template.key_usage == {"key_agreement"}
+    key = PrivateKey(template.public_key.curve, 0x5EED)
+    encryption = certificate_for(key, "DSTU_encryption.cer")
+    pair = SigningKey(key, encryption)  # the pair fits; the use does not
+    with pytest.raises(CertificateError, match=r"^the certificate is not for signing \(see its"):
+        cades.sign(b"x", pair)
+    with pytest.raises(CertificateError, match="is not for signing"):
+        cades.build_signed_data(b"x", encryption, key.sign)
+
+
 # -- verification failures -------------------------------------------------------------
 
 
@@ -187,6 +207,49 @@ def test_wrong_or_missing_certificate():
     without = _signed_data(_signer_info(_attrs(DIGEST_ATTR)), certificates=b"")
     with pytest.raises(SignatureError, match="not in the signed data"):  # for TSAs only
         cades.verify(without, tsa_certificates=[CERT])
+
+
+def _names(certificate: Certificate):
+    """The signingCertificateV2 value that names ``certificate`` by its hash."""
+    return asn1.Attributes.load(cades.signed_attributes(b"content", certificate))[2]["values"][0]
+
+
+def test_the_signed_attribute_tells_certificates_with_one_identifier_apart():
+    """A certificate issued again for the same key keeps its key identifier, so two can fit
+    one signer. The signed signingCertificateV2 attribute holds the hash of the one that signed.
+    """
+    later = (datetime(2030, 1, 1, tzinfo=UTC), datetime(2032, 1, 1, tzinfo=UTC))
+    reissued = certificate_for(KEY, valid=later)
+    assert reissued.subject_key_identifier == CERT.subject_key_identifier and reissued != CERT
+    for named, other in ((CERT, reissued), (reissued, CERT)):
+        attrs = _attrs(DIGEST_ATTR, (asn1.ID_SIGNING_CERTIFICATE_V2, _names(named)))
+        for certificates in (other.der + named.der, named.der + other.der):
+            signed = _signed_data(_signer_info(attrs), certificates=certificates)
+            assert cades.verify(signed).certificate == named
+    # Without the attribute nothing tells them apart, and the first is taken.
+    both = reissued.der + CERT.der
+    signed = _signed_data(_signer_info(_attrs(DIGEST_ATTR)), certificates=both)
+    assert cades.verify(signed).certificate == reissued
+    assert cades.verify(_signed_data(_signer_info(None), certificates=both)).certificate == reissued
+    # Naming a third certificate fits neither.
+    stranger = certificate_for(PrivateKey(DSTU_PB_257, 99))
+    attrs = _attrs(DIGEST_ATTR, (asn1.ID_SIGNING_CERTIFICATE_V2, _names(stranger)))
+    with pytest.raises(SignatureError, match="another certificate"):
+        cades.verify(_signed_data(_signer_info(attrs), certificates=both))
+
+
+def test_a_certificate_with_an_unreadable_key_identifier_fits_no_signer():
+    """Other certificates travel with the signer's. Damage in one of them is not the signer's."""
+    other = certificate_for(PrivateKey(DSTU_PB_257, 99))
+    damaged = edited_certificate(
+        other.der, lambda tbs: set_extension(tbs, "2.5.29.14", core.Integer(5).dump())
+    )
+    for certificates in (damaged + CERT.der, CERT.der + damaged):
+        signed = _signed_data(_signer_info(_attrs(DIGEST_ATTR)), certificates=certificates)
+        assert cades.verify(signed).certificate == CERT
+    alone = _signed_data(_signer_info(_attrs(DIGEST_ATTR)), certificates=damaged)
+    with pytest.raises(SignatureError, match="not in the signed data"):
+        cades.verify(alone)
 
 
 def test_signer_identifier_forms():

@@ -344,13 +344,14 @@ def test_malformed_tokens_are_timestamp_errors():
             "gen_time": core.GeneralizedTime.load(b"\x18\x0e20200721073728"),
         }
     ).dump()
-    with pytest.raises(TimeStampError, match=r"^the token's time names no time zone$"):
+    no_zone = r"the token holds no time with a time zone$"
+    with pytest.raises(TimeStampError, match="^" + no_zone):
         cades.check_timestamp(tsa.token(local_time), signature)
-    with pytest.raises(SignatureError, match=r"check out: the token's time names no time zone$"):
+    with pytest.raises(SignatureError, match="check out: " + no_zone):
         cades.verify(_with_tokens(tsa.token(local_time)))
-    # without its TSA's certificate the token is not checked that far
-    bare = tsa.token(local_time, attach_certificate=False)
-    assert cades.verify(_with_tokens(bare)).unchecked_timestamps == 1
+    # refused where it is read: also in a token whose TSA's certificate is missing
+    with pytest.raises(SignatureError, match="check out: " + no_zone):
+        cades.verify(_with_tokens(tsa.token(local_time, attach_certificate=False)))
 
     # a messageDigest attribute holding an INTEGER where the hash should be
     good = tsa.stamp(asn1.GOST34311, signature)
@@ -483,6 +484,38 @@ def test_a_given_tsa_certificate_signed_in_another_algorithm_still_stands_in():
     )
     result = cades.verify(_with_tokens(token), tsa_certificates=[ecdsa_signed])
     assert result.timestamp.certificate == ecdsa_signed
+
+
+def test_a_token_names_its_tsa_certificate_among_twins():
+    """ЦЗО's tokens name their TSA by issuer and serial number, and by hash in the signed
+    signingCertificateV2 attribute. Of two given certificates with that issuer and number, the
+    hash picks the one that signed, wherever it stands in the list.
+    """
+
+    def later(tbs):
+        tbs["validity"] = x509.Validity(
+            {
+                "not_before": x509.Time(name="utc_time", value=datetime(2030, 1, 1, tzinfo=UTC)),
+                "not_after": x509.Time(name="utc_time", value=datetime(2032, 1, 1, tzinfo=UTC)),
+            }
+        )
+
+    name = "DSTU_CAdES-T.p7s"
+    signed, tsa = data_file("czo", name), _czo_tsa(name)
+    twin = _edited(tsa, later)
+    assert (twin.issuer_der, twin.serial_number) == (tsa.issuer_der, tsa.serial_number)
+    for given in ([twin, tsa], [tsa, twin]):
+        assert cades.verify(signed, tsa_certificates=given).timestamp.certificate == tsa
+    with pytest.raises(SignatureError, match=r"signingCertificateV2 names another certificate$"):
+        cades.verify(signed, tsa_certificates=[twin])
+
+
+def test_without_the_attribute_the_first_fitting_certificate_is_taken():
+    token, good = _bare_token()  # this token carries no signingCertificateV2
+    same_key = certificate_for(TSA_KEY)  # the same key identifier, but not for time-stamping
+    assert cades.verify(_with_tokens(token), tsa_certificates=[good, same_key]).timestamp
+    with pytest.raises(SignatureError, match="the token's signer is not a time-stamping authority"):
+        cades.verify(_with_tokens(token), tsa_certificates=[same_key, good])
 
 
 def test_check_timestamp_takes_bytes_only():

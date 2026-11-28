@@ -8,6 +8,8 @@ key attributes they are big-endian.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from asn1crypto import core, tsp, x509
 
 from .curve import NAMED_CURVES, Curve
@@ -395,6 +397,15 @@ class TimeStampResp(core.Sequence):
         ("status", tsp.PKIStatusInfo),
         ("time_stamp_token", core.Any, {"optional": True}),
     ]
+
+
+def is_zoned(when: object) -> bool:
+    """Whether ``when`` is a datetime with a time zone, the only kind that can be compared.
+
+    asn1crypto gives a datetime without one for a time written with no zone, and an object of
+    its own for a time in the year 0.
+    """
+    return isinstance(when, datetime) and when.utcoffset() is not None
 
 
 def curve_from_spec(spec: CurveSpec, *, little_endian: bool = True) -> Curve:

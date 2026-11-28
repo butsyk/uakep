@@ -103,4 +103,6 @@ def read_tst_info(der: bytes) -> TstInfo:
         raise TimeStampError(f"cannot read the token's TSTInfo: {exc}") from exc
     if version != "v1":
         raise TimeStampError(f"unknown TSTInfo version {version}")
+    if not asn1.is_zoned(result.time):
+        raise TimeStampError("the token holds no time with a time zone")
     return result
