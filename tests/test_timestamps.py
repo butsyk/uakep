@@ -15,7 +15,7 @@ from asn1crypto import tsp as tsp_asn1
 from uakep import asn1, cades, tsp, unwrap
 from uakep.asn1 import UnsupportedError
 from uakep.cades import SignatureError, SigningKey
-from uakep.certificate import Certificate
+from uakep.certificate import Certificate, CertificateError
 from uakep.curve import DSTU_PB_257
 from uakep.dstu4145 import PrivateKey
 from uakep.gost34311 import gost34311
@@ -30,7 +30,11 @@ from .conftest import (
     certificate_for,
     czo_chain,
     data_file,
+    edited_certificate,
+    off_curve_key,
     sample_tsa_certificate,
+    set_extension,
+    set_public_key,
     timestamp_response,
     tst_info,
 )
@@ -399,6 +403,81 @@ def test_the_token_carries_the_certificate_that_counts():
     same_key = certificate_for(TSA_KEY)  # the same key identifier, but not for time-stamping
     result = cades.verify(_with_tokens(token), tsa_certificates=[same_key])
     assert result.timestamp.certificate == tsa.certificate
+
+
+def _bare_token() -> tuple[bytes, Certificate]:
+    """A token over SIGNING's signature without its TSA's certificate, and that certificate."""
+    tsa = LocalTsa(TSA_KEY)
+    return tsa.stamp(asn1.GOST34311, SIGNING.signature, attach_certificate=False), tsa.certificate
+
+
+def _edited(cert: Certificate, edit) -> Certificate:
+    """``cert`` after ``edit(tbs)``. Its key identifier stays, so tokens still name it."""
+    return Certificate(edited_certificate(cert.der, edit))
+
+
+def _outer(cert: Certificate, *, algorithm: bytes | None = None, signature: bytes | None = None):
+    """``cert`` with its issuer's signature algorithm or signature value replaced, as DER."""
+    parsed = asn1.Certificate.load(cert.der)
+    return Certificate(
+        cades._seq(
+            parsed["tbs_certificate"].dump(),
+            algorithm or parsed["signature_algorithm"].dump(),
+            signature or parsed["signature_value"].dump(),
+        )
+    )
+
+
+NOT_DER = core.Integer(5).dump()
+DAMAGED_TSA = {
+    "key-identifier": lambda c: _edited(c, lambda tbs: set_extension(tbs, "2.5.29.14", NOT_DER)),
+    "key-purposes": lambda c: _edited(c, lambda tbs: set_extension(tbs, "2.5.29.37", NOT_DER)),
+    "public-key": lambda c: _edited(c, lambda tbs: set_public_key(tbs, key=off_curve_key())),
+    "signature-algorithm": lambda c: _outer(c, algorithm=cades._seq(NOT_DER)),
+    "signature": lambda c: _outer(c, signature=cades._der(0x03, b"\x00" + NOT_DER)),
+}
+
+
+@pytest.mark.parametrize("damage", DAMAGED_TSA.values(), ids=DAMAGED_TSA)
+def test_a_damaged_tsa_certificate_given_is_a_certificate_error(damage):
+    """A TSA certificate passed in is the caller's input, not part of the signed data.
+
+    Each is damaged in a field read only later, so Certificate() itself still takes it. The
+    sound certificate listed after it does not hide the damage.
+    """
+    token, good = _bare_token()
+    damaged = damage(good)
+    with pytest.raises(CertificateError):
+        cades.verify(_with_tokens(token), tsa_certificates=[damaged, good])
+    with pytest.raises(CertificateError):
+        cades.check_timestamp(token, SIGNING.signature, tsa_certificates=[damaged, good])
+
+
+def test_given_tsa_certificates_with_other_keys_are_passed_over():
+    def ecdsa(tbs):
+        tbs["subject_public_key_info"]["algorithm"]["algorithm"] = "1.2.840.10045.2.1"
+
+    token, good = _bare_token()
+    other_kind = _edited(good, ecdsa)  # the TSA's key identifier, an ECDSA key
+    result = cades.verify(_with_tokens(token), tsa_certificates=[other_kind, good])
+    assert result.timestamp.certificate == good
+    alone = cades.verify(_with_tokens(token), tsa_certificates=[other_kind])
+    assert (alone.timestamp, alone.unchecked_timestamps) == (None, 1)
+    assert cades.check_timestamp(token, SIGNING.signature, tsa_certificates=[other_kind, good])
+
+
+def test_a_given_tsa_certificate_signed_in_another_algorithm_still_stands_in():
+    """Its issuer's signature is read only to check who issued it, and only when it is a
+    ДСТУ 4145 one. An ECDSA signature is a SEQUENCE, which nothing here reads."""
+    token, good = _bare_token()
+    ecdsa_signature = cades._seq(core.Integer(1).dump(), core.Integer(2).dump())
+    ecdsa_signed = _outer(
+        good,
+        algorithm=cades._algorithm("1.2.840.10045.4.3.2"),  # ecdsa-with-SHA256
+        signature=cades._der(0x03, b"\x00" + ecdsa_signature),
+    )
+    result = cades.verify(_with_tokens(token), tsa_certificates=[ecdsa_signed])
+    assert result.timestamp.certificate == ecdsa_signed
 
 
 def test_time_stamps_inside_a_token_are_not_followed():

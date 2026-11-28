@@ -307,12 +307,14 @@ def verify(
     ``trusted`` is the CA certificates whose signers you accept: the signer's certificate must
     be signed by one of them, valid at that time. ``trusted_tsa`` does the same for the TSA's
     certificate. ЦЗО's root issues TSA certificates itself, so it belongs in ``trusted_tsa``;
-    in ``trusted`` it would vouch for every certificate it issued. A CA certificate with a key
-    other than ДСТУ 4145 is passed over; a damaged one is a CertificateError. Without them,
-    nothing checks who issued the certificates. Revocation is not checked.
+    in ``trusted`` it would vouch for every certificate it issued. Without them, nothing
+    checks who issued the certificates. Revocation is not checked.
+
+    In all three lists, a certificate with a key other than ДСТУ 4145 is passed over, and a
+    damaged one is a CertificateError.
     """
     cas, tsa_cas = _trusted_cas(trusted), _trusted_cas(trusted_tsa)
-    tsas = () if tsa_certificates is None else tuple(tsa_certificates)
+    tsas = _given_tsas(tsa_certificates)
     return _guarded(lambda: _verify_document(signed, detached_content, cas, tsa_cas, tsas))
 
 
@@ -349,24 +351,40 @@ def _verify_document(
     )
 
 
-def _trusted_cas(trusted: Iterable[Certificate] | None) -> tuple[Certificate, ...] | None:
-    """The ДСТУ 4145 CA certificates in ``trusted``, read now; None for no issuer check.
+def _read_now(certificates: Iterable[Certificate], *fields: str) -> tuple[Certificate, ...]:
+    """The caller's certificates that hold a ДСТУ 4145 key, with ``fields`` read now.
 
-    A CA with another kind of key cannot have signed a certificate uakep can check, so it is
-    passed over. The fields used later are read here, so that damage in a CA certificate is
-    the caller's CertificateError, not a SignatureError of the signed data.
+    A certificate with another kind of key cannot have signed anything uakep can check, so it
+    is passed over. The fields used later are read here, so that damage in a certificate the
+    caller passed is the caller's CertificateError, not a SignatureError of the signed data.
     """
-    if trusted is None:
-        return None
-    cas = []
-    for ca in trusted:
+    kept = []
+    for certificate in certificates:
         try:
-            ca.public_key  # noqa: B018 (read now; kept by the certificate)
+            certificate.public_key  # noqa: B018 (read now; kept by the certificate)
         except UnsupportedError:
             continue
-        ca.key_usage  # noqa: B018
-        cas.append(ca)
-    return tuple(cas)
+        for field in fields:
+            getattr(certificate, field)
+        kept.append(certificate)
+    return tuple(kept)
+
+
+def _trusted_cas(trusted: Iterable[Certificate] | None) -> tuple[Certificate, ...] | None:
+    """The CA certificates in ``trusted`` that can be used; None for no issuer check."""
+    return None if trusted is None else _read_now(trusted, "key_usage")
+
+
+def _given_tsas(certificates: Iterable[Certificate] | None) -> tuple[Certificate, ...]:
+    """The TSA certificates the caller passed that can be used, for tokens that lack theirs."""
+    if certificates is None:
+        return ()
+    tsas = _read_now(certificates, "subject_key_identifier", "extended_key_usage")
+    for tsa in tsas:
+        # Its issuer's signature is read when trusted CAs are given, if it is a ДСТУ 4145 one.
+        if tsa.signature_algorithm in _CERTIFICATE_DIGESTS:
+            tsa.signature  # noqa: B018
+    return tsas
 
 
 def _issued_by(certificate: Certificate, ca: Certificate) -> bool:
@@ -504,10 +522,11 @@ def check_timestamp(
     time-stamping and was valid at the stamped time. With ``require_certificate=False``, a
     token whose TSA's certificate is in neither returns None once its imprint is checked. With
     ``trusted``, as with verify()'s ``trusted_tsa``, the TSA's certificate must be signed by one
-    of those CA certificates, valid at the stamped time.
+    of those CA certificates, valid at the stamped time. In both lists, a certificate with a
+    key other than ДСТУ 4145 is passed over, and a damaged one is a CertificateError.
     """
     cas = _trusted_cas(trusted)
-    tsas = () if tsa_certificates is None else tuple(tsa_certificates)
+    tsas = _given_tsas(tsa_certificates)
     try:
         return _check_timestamp(
             token, data, require_certificate=require_certificate, trusted=cas, certificates=tsas
