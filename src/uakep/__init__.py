@@ -32,16 +32,22 @@ def unwrap(
     detached_content: bytes | None = None,
     trusted: Iterable[Certificate] | None = None,
     trusted_tsa: Iterable[Certificate] | None = None,
+    tsa_certificates: Iterable[Certificate] | None = None,
 ) -> bytes:
     """Check the ДСТУ 4145 signature on CAdES signed data and return the signed data.
 
     Raises SignatureError when the signature, a signature time-stamp or the signer's
     certificate does not check out, as verify() describes. With ``trusted``, the CA
     certificates whose signers you accept, the signer's certificate must be issued by one of
-    them; ``trusted_tsa`` does the same for the TSA's. Revocation is not checked.
+    them; ``trusted_tsa`` does the same for the TSA's. ``tsa_certificates`` stand in for a
+    TSA certificate a token lacks. Revocation is not checked.
     """
     return verify(
-        signed, detached_content=detached_content, trusted=trusted, trusted_tsa=trusted_tsa
+        signed,
+        detached_content=detached_content,
+        trusted=trusted,
+        trusted_tsa=trusted_tsa,
+        tsa_certificates=tsa_certificates,
     ).content
 
 

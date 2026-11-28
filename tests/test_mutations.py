@@ -69,21 +69,34 @@ def _damage(data: bytes, at: int, rng: random.Random) -> tuple[str, bytes]:
     return kind, bytes(damaged)
 
 
+def _options(which: str | None) -> dict:
+    """verify()'s keyword arguments for a damage run: none, ЦЗО's trusted CA and root, or the
+    TSA certificate a token lacks (from the X_Long-Full example) with the root that issued it.
+    """
+    if which is None:
+        return {}
+    _, ca, root = czo_chain()
+    if which == "trusted":
+        return {"trusted": [ca], "trusted_tsa": [root]}
+    tsa = verify(data_file("czo", "DSTU_CAdES-X_Long-Full.p7s")).timestamp.certificate
+    return {"tsa_certificates": [tsa], "trusted_tsa": [root]}
+
+
 @pytest.mark.parametrize(
-    ("folder", "name", "trusted"),
+    ("folder", "name", "which"),
     [
-        *((folder, name, False) for folder, name in SAMPLES),
-        # ЦЗО's CA and root, as trusted and trusted_tsa: the signer's and the TSA's
-        # certificates are read and checked against them too.
-        ("czo", "DSTU_CAdES-X_Long-Full.p7s", True),
-        ("czo", "DSTU-7564_CAdES-X_Long-Full.p7s", True),
+        *((folder, name, None) for folder, name in SAMPLES),
+        # The signer's and the TSA's certificates are read and checked against CAs too.
+        ("czo", "DSTU_CAdES-X_Long-Full.p7s", "trusted"),
+        ("czo", "DSTU-7564_CAdES-X_Long-Full.p7s", "trusted"),
+        # The token's TSA certificate comes from tsa_certificates.
+        ("czo", "DSTU_CAdES-T.p7s", "tsa_certificates"),
     ],
 )
-def test_damaged_samples_fail_cleanly(folder, name, trusted):
+def test_damaged_samples_fail_cleanly(folder, name, which):
     good = data_file(folder, name)
-    _, ca, root = czo_chain()
-    lists = {"trusted": [ca], "trusted_tsa": [root]} if trusted else {}
-    rng = random.Random(f"{name} trusted" if trusted else name)
+    lists = _options(which)
+    rng = random.Random(f"{name} {which}" if which else name)
     # Leave the document itself alone: damage there only changes its hash.
     document = verify(good, **lists).content
     start = good.index(document)

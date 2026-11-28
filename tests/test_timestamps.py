@@ -6,13 +6,13 @@ rebuild the receipt and Z-report samples byte for byte, token included.
 """
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from asn1crypto import core, x509
 from asn1crypto import tsp as tsp_asn1
 
-from uakep import asn1, cades, tsp
+from uakep import asn1, cades, tsp, unwrap
 from uakep.asn1 import UnsupportedError
 from uakep.cades import SignatureError, SigningKey
 from uakep.certificate import Certificate
@@ -28,7 +28,9 @@ from .conftest import (
     TEST_TSA_POLICY,
     LocalTsa,
     certificate_for,
+    czo_chain,
     data_file,
+    sample_tsa_certificate,
     timestamp_response,
     tst_info,
 )
@@ -79,7 +81,9 @@ def _with_tokens(*tokens: bytes) -> bytes:
     ],
 )
 def test_tax_samples_carry_a_checked_timestamp(name, when, serial):
-    stamp = cades.verify(data_file("tax", name)).timestamp
+    result = cades.verify(data_file("tax", name))
+    stamp = result.timestamp
+    assert result.unchecked_timestamps == 0
     assert stamp.time == when
     assert stamp.serial_number == serial
     assert stamp.policy == "1.3.6.1.5.5.7.3.8"
@@ -88,7 +92,8 @@ def test_tax_samples_carry_a_checked_timestamp(name, when, serial):
 
 
 def test_json_sample_has_no_timestamp():
-    assert cades.verify(data_file("tax", "state-request.json.signed")).timestamp is None
+    result = cades.verify(data_file("tax", "state-request.json.signed"))
+    assert (result.timestamp, result.unchecked_timestamps) == (None, 0)
 
 
 @pytest.mark.parametrize(
@@ -103,17 +108,64 @@ def test_json_sample_has_no_timestamp():
     ],
 )
 def test_czo_tokens_with_their_tsa_certificate(name, when, digest):
-    stamp = cades.verify(data_file("czo", name)).timestamp
+    result = cades.verify(data_file("czo", name))
+    stamp = result.timestamp
+    assert result.unchecked_timestamps == 0
     assert (stamp.time, stamp.digest_algorithm) == (when, digest)
     assert stamp.certificate.owner_name == CZO_TSA
 
 
-@pytest.mark.parametrize(
-    "name",
-    [f"{alg}_CAdES-{fmt}.p7s" for alg in ("DSTU", "DSTU-7564") for fmt in ("T", "C", "X_Long")],
-)
-def test_czo_tokens_without_their_tsa_certificate_are_not_reported(name):
-    assert cades.verify(data_file("czo", name)).timestamp is None
+# ЦЗО's T, C and X_Long examples: tokens without their TSA's certificate, and the time each
+# token states. All six name the TSA certificate that the X_Long-Full examples carry.
+UNCHECKED_CZO = {
+    "DSTU_CAdES-T.p7s": datetime(2024, 3, 4, 8, 26, 5, tzinfo=UTC),
+    "DSTU_CAdES-C.p7s": datetime(2024, 3, 4, 8, 25, 34, tzinfo=UTC),
+    "DSTU_CAdES-X_Long.p7s": datetime(2024, 3, 4, 8, 25, 6, tzinfo=UTC),
+    "DSTU-7564_CAdES-T.p7s": datetime(2024, 3, 4, 9, 59, 31, tzinfo=UTC),
+    "DSTU-7564_CAdES-C.p7s": datetime(2024, 3, 4, 9, 58, 39, tzinfo=UTC),
+    "DSTU-7564_CAdES-X_Long.p7s": datetime(2024, 3, 4, 9, 58, 17, tzinfo=UTC),
+}
+
+
+def _czo_tsa(name: str) -> Certificate:
+    """The TSA certificate in the X_Long-Full example of ``name``'s family."""
+    family = name.split("_CAdES")[0]
+    return cades.verify(data_file("czo", f"{family}_CAdES-X_Long-Full.p7s")).timestamp.certificate
+
+
+@pytest.mark.parametrize("name", UNCHECKED_CZO)
+def test_czo_tokens_without_their_tsa_certificate_are_counted(name):
+    result = cades.verify(data_file("czo", name))
+    assert (result.timestamp, result.unchecked_timestamps) == (None, 1)
+    other = cades.verify(data_file("czo", name), tsa_certificates=[sample_tsa_certificate()])
+    assert (other.timestamp, other.unchecked_timestamps) == (None, 1)  # not the one it names
+
+
+@pytest.mark.parametrize("name", UNCHECKED_CZO)
+def test_czo_tokens_check_with_their_tsa_certificate_given(name):
+    tsa = _czo_tsa(name)
+    result = cades.verify(data_file("czo", name), tsa_certificates=[tsa])
+    assert (result.timestamp.time, result.unchecked_timestamps) == (UNCHECKED_CZO[name], 0)
+    assert result.timestamp.certificate == tsa
+    assert timedelta(0) <= result.timestamp.time - result.signing_time < timedelta(minutes=1)
+    _, ca, root = czo_chain()
+    signed = data_file("czo", name)
+    assert cades.verify(signed, tsa_certificates=[tsa], trusted_tsa=[root]).timestamp
+    with pytest.raises(SignatureError, match="the TSA's certificate was not issued by a trusted"):
+        cades.verify(signed, tsa_certificates=[tsa], trusted_tsa=[ca])
+    with pytest.raises(SignatureError, match="the TSA's certificate was not issued by a trusted"):
+        unwrap(signed, tsa_certificates=[tsa], trusted_tsa=[ca])
+
+
+def test_check_timestamp_with_a_tsa_certificate_given():
+    name = "DSTU_CAdES-T.p7s"
+    signer_info = asn1.ContentInfo.load(data_file("czo", name))["content"]["signer_infos"][0]
+    token = signer_info["unsigned_attrs"][0]["values"][0].dump()
+    signature = signer_info["signature"].native
+    with pytest.raises(TimeStampError, match="certificate is not in the token"):
+        cades.check_timestamp(token, signature)
+    stamp = cades.check_timestamp(token, signature, tsa_certificates=[_czo_tsa(name)])
+    assert stamp.time == UNCHECKED_CZO[name]
 
 
 @pytest.mark.parametrize("name", ["receipt.xml.signed", "zreport.xml.signed"])
@@ -323,8 +375,30 @@ def test_verify_reports_the_earliest_checked_timestamp():
         unchecked,
         earlier.stamp(asn1.GOST34311, signature),
     )
-    assert cades.verify(signed).timestamp.time == datetime(2020, 1, 1, tzinfo=UTC)
-    assert cades.verify(_with_tokens(unchecked)).timestamp is None
+    result = cades.verify(signed)
+    assert result.timestamp.time == datetime(2020, 1, 1, tzinfo=UTC)
+    assert result.unchecked_timestamps == 1
+    alone = cades.verify(_with_tokens(unchecked))
+    assert (alone.timestamp, alone.unchecked_timestamps) == (None, 1)
+    assert cades.verify(_with_tokens(unchecked, unchecked)).unchecked_timestamps == 2
+    given = cades.verify(signed, tsa_certificates=[earlier.certificate])
+    assert given.timestamp.time == datetime(2020, 1, 1, tzinfo=UTC)
+    assert given.unchecked_timestamps == 0
+
+
+def test_a_given_tsa_certificate_is_checked_like_an_attached_one():
+    not_a_tsa = LocalTsa(TSA_KEY, certificate=certificate_for(TSA_KEY))  # no time-stamping use
+    bare = not_a_tsa.stamp(asn1.GOST34311, SIGNING.signature, attach_certificate=False)
+    with pytest.raises(SignatureError, match="the token's signer is not a time-stamping authority"):
+        cades.verify(_with_tokens(bare), tsa_certificates=[not_a_tsa.certificate])
+
+
+def test_the_token_carries_the_certificate_that_counts():
+    tsa = LocalTsa(TSA_KEY)
+    token = tsa.stamp(asn1.GOST34311, SIGNING.signature)  # its certificate attached
+    same_key = certificate_for(TSA_KEY)  # the same key identifier, but not for time-stamping
+    result = cades.verify(_with_tokens(token), tsa_certificates=[same_key])
+    assert result.timestamp.certificate == tsa.certificate
 
 
 def test_time_stamps_inside_a_token_are_not_followed():

@@ -15,6 +15,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import chain
+from typing import TypeVar
 
 from asn1crypto import core, x509
 
@@ -64,13 +66,31 @@ class SigningKey:
 
 @dataclass(frozen=True)
 class Verified:
-    """What a valid signature vouches for."""
+    """What a valid signature vouches for.
+
+    ``timestamp`` is the earliest signature time-stamp that checked out. ``unchecked_timestamps``
+    counts those that could not be checked at all: their TSA's certificate was in neither the
+    token nor the ``tsa_certificates`` given. A time-stamp that fails its check is an error.
+    """
 
     content: bytes
     certificate: Certificate
     digest_algorithm: str
     signing_time: datetime | None
     timestamp: TimeStamp | None = None
+    unchecked_timestamps: int = 0
+
+
+@dataclass(frozen=True)
+class _Signature:
+    """A signature that holds, before its signer and its time-stamps are checked."""
+
+    content: bytes
+    certificate: Certificate
+    digest_algorithm: str
+    signing_time: datetime | None
+    value: bytes
+    tokens: list[bytes]
 
 
 def _digest_for(certificate: Certificate) -> tuple[str, str]:
@@ -249,9 +269,12 @@ def _certificates(signed_data: asn1.SignedData):
             continue
 
 
-def _find_signer(signed_data: asn1.SignedData, signer_info: asn1.SignerInfo) -> Certificate:
+def _find_signer(
+    signed_data: asn1.SignedData, signer_info: asn1.SignerInfo, more: Iterable[Certificate]
+) -> Certificate:
+    """The signer's certificate: in the signed data, else among ``more``."""
     kind, value = _signer_identifier(signer_info["sid"])
-    for cert in _certificates(signed_data):
+    for cert in chain(_certificates(signed_data), more):
         if kind == "ski" and cert.subject_key_identifier == value:
             return cert
         if kind == "issuer_serial" and (cert.issuer_der, cert.serial_number) == value:
@@ -265,6 +288,7 @@ def verify(
     detached_content: bytes | None = None,
     trusted: Iterable[Certificate] | None = None,
     trusted_tsa: Iterable[Certificate] | None = None,
+    tsa_certificates: Iterable[Certificate] | None = None,
 ) -> Verified:
     """Check a CAdES signature made with ДСТУ 4145; raise SignatureError if it fails.
 
@@ -275,9 +299,10 @@ def verify(
     checked signature time-stamp or else from its signingTime attribute, the certificate must
     have been valid then.
 
-    A signature time-stamp is checked too. It is reported in ``timestamp`` when its token
-    carries the TSA's certificate; without that certificate the token cannot be checked, and
-    ``timestamp`` is None.
+    Signature time-stamps are checked too, and the earliest is reported in ``timestamp``. A
+    token that does not carry its TSA's certificate is checked with one from
+    ``tsa_certificates``. Without it there, the token cannot be checked: it is counted in
+    ``unchecked_timestamps`` instead.
 
     ``trusted`` is the CA certificates whose signers you accept: the signer's certificate must
     be signed by one of them, valid at that time. ``trusted_tsa`` does the same for the TSA's
@@ -287,33 +312,41 @@ def verify(
     nothing checks who issued the certificates. Revocation is not checked.
     """
     cas, tsa_cas = _trusted_cas(trusted), _trusted_cas(trusted_tsa)
-    return _verify(signed, detached_content, document=True, trusted=cas, trusted_tsa=tsa_cas)
+    tsas = () if tsa_certificates is None else tuple(tsa_certificates)
+    return _guarded(lambda: _verify_document(signed, detached_content, cas, tsa_cas, tsas))
 
 
-def _verify(
-    signed: bytes,
-    detached_content: bytes | None,
-    *,
-    document: bool,
-    trusted: tuple[Certificate, ...] | None = None,
-    trusted_tsa: tuple[Certificate, ...] | None = None,
-) -> Verified:
-    """Whatever is wrong with ``signed``, the caller sees a SignatureError.
+_T = TypeVar("_T")
+
+
+def _guarded(read: Callable[[], _T]) -> _T:
+    """``read()``; whatever is wrong with the signed data it reads is a SignatureError.
 
     asn1crypto parses lazily, so malformed bytes can surface at any step: in an attribute's
     value, in the signer's public key. All of it is caught here, in one place.
-
-    ``document`` is False for a time-stamp token's own signature: its time-stamps and its
-    signer are not checked here, as check_timestamp() checks the TSA itself.
     """
     try:
-        return _verify_signed_data(
-            signed, detached_content, document=document, trusted=trusted, trusted_tsa=trusted_tsa
-        )
+        return read()
     except (SignatureError, UnsupportedError):
         raise
     except MALFORMED as exc:
         raise SignatureError(f"cannot read the signed data: {exc}") from exc
+
+
+def _verify_document(
+    signed: bytes,
+    detached_content: bytes | None,
+    trusted: tuple[Certificate, ...] | None,
+    trusted_tsa: tuple[Certificate, ...] | None,
+    tsa_certificates: tuple[Certificate, ...],
+) -> Verified:
+    """The signature, then its time-stamps, then its signer's certificate."""
+    sig = _verify_signature(signed, detached_content, ())
+    stamp, unchecked = _signature_timestamps(sig.tokens, sig.value, trusted_tsa, tsa_certificates)
+    _check_signer(sig.certificate, stamp.time if stamp else sig.signing_time, trusted)
+    return Verified(
+        sig.content, sig.certificate, sig.digest_algorithm, sig.signing_time, stamp, unchecked
+    )
 
 
 def _trusted_cas(trusted: Iterable[Certificate] | None) -> tuple[Certificate, ...] | None:
@@ -374,14 +407,10 @@ def _check_signer(
         raise SignatureError(f"the signer's certificate {problem}")
 
 
-def _verify_signed_data(
-    signed: bytes,
-    detached_content: bytes | None,
-    *,
-    document: bool,
-    trusted: tuple[Certificate, ...] | None,
-    trusted_tsa: tuple[Certificate, ...] | None,
-) -> Verified:
+def _verify_signature(
+    signed: bytes, detached_content: bytes | None, certificates: Iterable[Certificate]
+) -> _Signature:
+    """The one signature in ``signed``, checked; ``certificates`` may hold its signer's."""
     info = asn1.ContentInfo.load(bytes(signed))
     if info["content_type"].dotted != asn1.ID_SIGNED_DATA:
         raise SignatureError("not signed data")
@@ -392,7 +421,7 @@ def _verify_signed_data(
     econtent = signed_data["encap_content_info"]
     content = econtent["content"].native
     content_type = econtent["content_type"].dotted
-    certificate = _find_signer(signed_data, signer_info)
+    certificate = _find_signer(signed_data, signer_info, certificates)
     digest_oid = signer_info["digest_algorithm"]["algorithm"].dotted
     signature_oid = signer_info["signature_algorithm"]["algorithm"].dotted
     attrs = signer_info["signed_attrs"]
@@ -427,26 +456,37 @@ def _verify_signed_data(
 
     if not certificate.public_key.verify(digest(message), signature):
         raise SignatureError("the signature does not match")
-    if not document:
-        return Verified(content, certificate, digest_oid, signing_time)
-    stamp = _signature_timestamp(tokens, signature, trusted_tsa)
-    _check_signer(certificate, stamp.time if stamp else signing_time, trusted)
-    return Verified(content, certificate, digest_oid, signing_time, stamp)
+    return _Signature(content, certificate, digest_oid, signing_time, signature, tokens)
 
 
-def _signature_timestamp(
-    tokens: list[bytes], signature: bytes, trusted: tuple[Certificate, ...] | None
-) -> TimeStamp | None:
-    """The earliest signature time-stamp that can be checked; any that fails is an error."""
+def _signature_timestamps(
+    tokens: list[bytes],
+    signature: bytes,
+    trusted: tuple[Certificate, ...] | None,
+    certificates: tuple[Certificate, ...],
+) -> tuple[TimeStamp | None, int]:
+    """The earliest signature time-stamp that checks out, and how many could not be checked.
+
+    A token that fails its check is an error.
+    """
     stamps = []
+    unchecked = 0
     for token in tokens:
         try:
-            stamp = check_timestamp(token, signature, require_certificate=False, trusted=trusted)
+            stamp = check_timestamp(
+                token,
+                signature,
+                require_certificate=False,
+                trusted=trusted,
+                tsa_certificates=certificates,
+            )
         except TimeStampError as exc:
             raise SignatureError(f"the signature time-stamp does not check out: {exc}") from exc
-        if stamp is not None:
+        if stamp is None:
+            unchecked += 1
+        else:
             stamps.append(stamp)
-    return min(stamps, key=lambda stamp: stamp.time, default=None)
+    return min(stamps, key=lambda stamp: stamp.time, default=None), unchecked
 
 
 def check_timestamp(
@@ -455,18 +495,23 @@ def check_timestamp(
     *,
     require_certificate: bool = True,
     trusted: Iterable[Certificate] | None = None,
+    tsa_certificates: Iterable[Certificate] | None = None,
 ) -> TimeStamp | None:
     """Check an RFC 3161 token over ``data``; raise TimeStampError if it does not hold.
 
     The token's imprint must be the hash of ``data``, and the token must be signed by a TSA
-    whose certificate is attached, is meant for time-stamping and was valid at the stamped
-    time. With ``require_certificate=False``, a token without its TSA's certificate returns
-    None once its imprint is checked. With ``trusted``, as with verify()'s ``trusted_tsa``, the
-    TSA's certificate must be signed by one of those CA certificates, valid at the stamped time.
+    whose certificate is attached, or else among ``tsa_certificates``, is meant for
+    time-stamping and was valid at the stamped time. With ``require_certificate=False``, a
+    token whose TSA's certificate is in neither returns None once its imprint is checked. With
+    ``trusted``, as with verify()'s ``trusted_tsa``, the TSA's certificate must be signed by one
+    of those CA certificates, valid at the stamped time.
     """
     cas = _trusted_cas(trusted)
+    tsas = () if tsa_certificates is None else tuple(tsa_certificates)
     try:
-        return _check_timestamp(token, data, require_certificate=require_certificate, trusted=cas)
+        return _check_timestamp(
+            token, data, require_certificate=require_certificate, trusted=cas, certificates=tsas
+        )
     except (TimeStampError, UnsupportedError):
         raise
     except MALFORMED as exc:
@@ -479,6 +524,7 @@ def _check_timestamp(
     *,
     require_certificate: bool,
     trusted: tuple[Certificate, ...] | None,
+    certificates: tuple[Certificate, ...],
 ) -> TimeStamp | None:
     info = asn1.ContentInfo.load(bytes(token))
     if info["content_type"].dotted != asn1.ID_SIGNED_DATA:
@@ -495,7 +541,7 @@ def _check_timestamp(
     if tst.imprint != digest(bytes(data)):
         raise TimeStampError("the time-stamp is for other data")
     try:
-        tsa = _verify(token, None, document=False).certificate
+        tsa = _guarded(lambda: _verify_signature(token, None, certificates)).certificate
     except _SignerNotFound as exc:
         if require_certificate:
             raise TimeStampError("the TSA's certificate is not in the token") from exc

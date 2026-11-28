@@ -8,6 +8,8 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 - `verify()` and `unwrap()` take `trusted=`, the CA certificates whose signers you accept, and `trusted_tsa=`, the same for the time-stamping service. The signer's certificate, or the TSA's, must then be signed by one of them, valid at the time of signing. ЦЗО's root issues TSA certificates itself, so it belongs in `trusted_tsa=`, not in `trusted=`. CA certificates with keys other than ДСТУ 4145 are passed over. `check_timestamp()` takes `trusted=` for the TSA.
 - `Certificate.subject_der`, the subject name exactly as encoded.
+- `Verified.unchecked_timestamps` counts the signature time-stamps that could not be checked because their TSA's certificate is missing. A `timestamp` of `None` used to mean either no time-stamp or one that could not be checked.
+- `verify()`, `unwrap()` and `check_timestamp()` take `tsa_certificates=`: a token that does not carry its TSA's certificate is checked with one from this list. ЦЗО's CAdES-T, -C and -X Long examples check out with the TSA certificate their X Long-Full examples carry.
 
 ### Changed
 

@@ -184,6 +184,9 @@ def test_wrong_or_missing_certificate():
     stranger = cades._der(0xA0, core.OctetString(b"\x00" * 32).dump())
     with pytest.raises(SignatureError, match="not in the signed data"):
         cades.verify(_signed_data(_signer_info(_attrs(DIGEST_ATTR), sid=stranger)))
+    without = _signed_data(_signer_info(_attrs(DIGEST_ATTR)), certificates=b"")
+    with pytest.raises(SignatureError, match="not in the signed data"):  # for TSAs only
+        cades.verify(without, tsa_certificates=[CERT])
 
 
 def test_signer_identifier_forms():
