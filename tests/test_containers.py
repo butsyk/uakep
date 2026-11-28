@@ -294,6 +294,59 @@ def test_pfx_with_a_huge_iteration_count_is_refused_in_time():
         load_key(pfx, "pw")
 
 
+def test_pbkdf2_iterations_have_a_limit_for_the_whole_file(monkeypatch):
+    """One limit for each key is not enough: a megabyte holds 7 000 encrypted keys. So all the
+    iterations one file asks for are counted, wrong forms of the password too, and the file
+    is refused before the count passes the limit."""
+    asked = []
+
+    def one_round(password, salt, iterations):
+        asked.append(iterations)
+        return pbkdf2(password, salt, 1)  # what the synthetic containers are made with
+
+    monkeypatch.setattr("uakep.keystore.pbkdf2", one_round)
+    each, in_all = keystore.MAX_PBKDF2_ITERATIONS, keystore.MAX_PBKDF2_ITERATIONS_IN_ALL
+    assert in_all == 1_000_000 == 10 * each
+    too_much = r"asks for more than 1000000 PBKDF2 iterations in all$"
+
+    def keys_asking(counts, password=b"pw"):
+        return _data_safe(
+            [
+                _bag(asn1.SHROUDED_KEY_BAG, _shrouded(_pkcs8(), password, iterations=count))
+                for count in counts
+            ]
+        )
+
+    ten = _pfx([keys_asking([each] * 10)])  # exactly the limit
+    assert len(read_pfx(ten, "pw")[0]) == 10 and sum(asked) == in_all
+    assert len(read_pfx(ten, "pw")[0]) == 10  # each file has its own allowance
+
+    asked.clear()
+    with pytest.raises(UnsupportedError, match=too_much):
+        read_pfx(_pfx([keys_asking([each] * 10 + [1])]), "pw")
+    assert sum(asked) == in_all  # the eleventh was refused before its work
+
+    asked.clear()  # a key in a safe inside a safe counts too
+    inner = cades._seq(_bag(asn1.SHROUDED_KEY_BAG, _shrouded(_pkcs8(), iterations=1)))
+    nested = _data_safe([_bag(asn1.SAFE_CONTENTS_BAG, inner)])
+    with pytest.raises(UnsupportedError, match=too_much):
+        read_pfx(_pfx([keys_asking([each] * 10), nested]), "pw")
+    assert sum(asked) == in_all
+
+    asked.clear()  # the safe with the certificates counts like a key
+    certificates = _encrypted_safe([_cert_bag(certificate_for(KEY))], iterations=1)
+    with pytest.raises(UnsupportedError, match=too_much):
+        read_pfx(_pfx([keys_asking([each] * 10), certificates]), "pw")
+    assert sum(asked) == in_all
+
+    asked.clear()  # a password tried in two forms asks twice
+    cyrillic = "Пароль".encode("cp1251")
+    assert len(read_pfx(_pfx([keys_asking([each] * 5, cyrillic)]), "Пароль")[0]) == 5
+    assert asked == [each] * 10
+    with pytest.raises(UnsupportedError, match=too_much):
+        read_pfx(_pfx([keys_asking([each] * 6, cyrillic)]), "Пароль")
+
+
 def test_pbes2_other_scheme():
     data = _encrypted_key(b"pw", scheme="1.2.840.113549.1.5.3")
     with pytest.raises(KeyFileError):  # not recognised as PBES2 at all
@@ -302,7 +355,7 @@ def test_pbes2_other_scheme():
     from uakep.keystore import _pbes2_decrypt
 
     with pytest.raises(UnsupportedError):
-        _pbes2_decrypt(algorithm, encrypted, b"pw")
+        _pbes2_decrypt(algorithm, encrypted, b"pw", keystore._Work())
 
 
 def test_unencrypted_pkcs8_key_file():
@@ -434,6 +487,43 @@ def test_pfx_safe_opens_when_the_first_password_form_decrypts_to_0x30():
         ]
     )
     assert load_key(pfx, "Пароль").certificate == cert
+
+
+def test_pfx_safe_opens_when_the_first_password_form_decrypts_to_an_empty_safe():
+    """Noise from a wrong form of the password starts with 30 00 one time in 65 536, and that
+    reads as a safe with no bags.
+
+    The safe is encrypted under the Windows-1251 form of the password. Its IV is picked so that
+    the UTF-8 form, tried first, decrypts to such noise. The right form must still be tried,
+    or the file seems to hold no certificate.
+    """
+    cert = certificate_for(KEY)
+    bags = cades._seq(_cert_bag(cert))
+    right, first = _cipher("Пароль".encode("cp1251")), _cipher("Пароль".encode())
+
+    def gives_an_empty_safe(iv: bytes) -> bool:
+        ours, theirs = right.encrypt_block(iv), first.encrypt_block(iv)
+        return ours[0] == theirs[0] and ours[1] ^ theirs[1] == bags[1]
+
+    iv = next(filter(gives_an_empty_safe, (n.to_bytes(8, "little") for n in range(2_000_000))))
+    noise = first.decrypt_cfb(iv, right.encrypt_cfb(iv, bags))
+    assert noise[:2] == b"\x30\x00" and len(asn1.SafeContents.load(noise)) == 0
+    pfx = _pfx(
+        [
+            _data_safe([_bag(asn1.KEY_BAG, _pkcs8())]),
+            _encrypted_safe([_cert_bag(cert)], "Пароль".encode("cp1251"), iv=iv),
+        ]
+    )
+    assert load_key(pfx, "Пароль").certificate == cert
+
+
+@pytest.mark.parametrize("password", ["pw", "Пароль"])
+def test_pfx_with_a_safe_that_holds_no_bags_loads(password):
+    """A safe that truly holds nothing is not a wrong password, in whichever form it opens."""
+    for encoding in ("utf-8", "cp1251"):
+        empty = _encrypted_safe([], password.encode(encoding))
+        keys, certs = read_pfx(_pfx([_data_safe([_bag(asn1.KEY_BAG, _pkcs8())]), empty]), password)
+        assert [key.d for key in keys] == [KEY.d] and certs == []
 
 
 def test_pfx_safe_that_decrypts_to_no_bags_is_a_password_error():
@@ -645,8 +735,8 @@ def _other_pkcs8(algorithm: str) -> bytes:
     return other_keys.PrivateKeyInfo.wrap(other_keys.RSAPrivateKey(textbook), "rsa").dump()
 
 
-def _shrouded(plain: bytes, password: bytes = b"pw") -> bytes:
-    algorithm, encrypted = _pbes2(password, plain)
+def _shrouded(plain: bytes, password: bytes = b"pw", **pbes2) -> bytes:
+    algorithm, encrypted = _pbes2(password, plain, **pbes2)
     return asn1.EncryptedPrivateKeyInfo(
         {"encryption_algorithm": algorithm, "encrypted_data": encrypted}
     ).dump()

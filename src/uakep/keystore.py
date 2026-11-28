@@ -27,10 +27,12 @@ from .gost28147 import DEFAULT_SBOX, GOST28147
 from .gost34311 import gost34311, key6_kdf, pbkdf2
 
 _KEY_ALGORITHMS = {asn1.DSTU4145_LE, asn1.DSTU4145_KUPYNA}
-# The most PBKDF2 iterations a key file may ask for. The files CAs issue ask for 10 000, about
-# two seconds in pure Python; the count comes from the file, so without a limit a crafted one
-# could keep load_key() busy for days.
+# The most PBKDF2 iterations a key file may ask for: for one key or safe, and for the whole
+# file, which may hold many. The files CAs issue ask for 10 000 each, about two seconds in pure
+# Python; the count comes from the file, so without limits a crafted one could keep load_key()
+# busy for days.
 MAX_PBKDF2_ITERATIONS = 100_000
+MAX_PBKDF2_ITERATIONS_IN_ALL = 1_000_000
 
 
 class KeyFileError(UakepError):
@@ -47,6 +49,29 @@ class _OtherAlgorithm(UnsupportedError):
     def __init__(self, algorithm: str) -> None:
         super().__init__(f"not a ДСТУ 4145 private key ({algorithm})")
         self.algorithm = algorithm
+
+
+class _Work:
+    """The PBKDF2 iterations one key file may still ask for."""
+
+    def __init__(self) -> None:
+        self.left = MAX_PBKDF2_ITERATIONS_IN_ALL
+
+    def spend(self, iterations: int) -> None:
+        """Count ``iterations`` about to be run; refuse a count or a total over its limit."""
+        if iterations < 1:
+            raise KeyFileError(f"the key file asks for {iterations} PBKDF2 iterations")
+        if iterations > MAX_PBKDF2_ITERATIONS:
+            raise UnsupportedError(
+                f"the key file asks for {iterations} PBKDF2 iterations, "
+                f"more than the {MAX_PBKDF2_ITERATIONS} uakep allows"
+            )
+        if iterations > self.left:
+            raise UnsupportedError(
+                f"the key file asks for more than {MAX_PBKDF2_ITERATIONS_IN_ALL} "
+                "PBKDF2 iterations in all"
+            )
+        self.left -= iterations
 
 
 def _need_a_dstu_key(keys: list[PrivateKey], others: list[str]) -> None:
@@ -149,7 +174,9 @@ def _attribute_key(attributes) -> PrivateKey | None:
 # -- PBES2, PKCS#12 and Java KeyStore --------------------------------------------------------
 
 
-def _pbes2_decrypt(algorithm: asn1.AlgorithmIdentifier, data: bytes, password: bytes) -> bytes:
+def _pbes2_decrypt(
+    algorithm: asn1.AlgorithmIdentifier, data: bytes, password: bytes, work: _Work
+) -> bytes:
     """PBES2 with PBKDF2-HMAC-ГОСТ 34.311 and ГОСТ 28147-89 CFB, the scheme of ДСТУ containers."""
     if algorithm["algorithm"].dotted != asn1.PBES2:
         raise UnsupportedError(f"key encryption {algorithm['algorithm'].dotted}")
@@ -167,21 +194,17 @@ def _pbes2_decrypt(algorithm: asn1.AlgorithmIdentifier, data: bytes, password: b
     cipher_params = scheme["parameters"].parse(asn1.Gost28147Params)
     sbox = cipher_params["dke"].native or DEFAULT_SBOX
     iterations = kdf_params["iteration_count"].native
-    if iterations < 1:
-        raise KeyFileError(f"the key file asks for {iterations} PBKDF2 iterations")
-    if iterations > MAX_PBKDF2_ITERATIONS:
-        raise UnsupportedError(
-            f"the key file asks for {iterations} PBKDF2 iterations, "
-            f"more than the {MAX_PBKDF2_ITERATIONS} uakep allows"
-        )
+    work.spend(iterations)
     key = pbkdf2(password, kdf_params["salt"].native, iterations)
     return GOST28147(key, sbox).decrypt_cfb(cipher_params["iv"].native, data)
 
 
-def _decrypt_key(algorithm: asn1.AlgorithmIdentifier, data: bytes, password) -> list[PrivateKey]:
+def _decrypt_key(
+    algorithm: asn1.AlgorithmIdentifier, data: bytes, password, work: _Work
+) -> list[PrivateKey]:
     """Keys from an encrypted PKCS#8 body, trying each byte form of the password."""
     for candidate in password_candidates(password, prefer_utf8=True):
-        plain = _pbes2_decrypt(algorithm, data, candidate)
+        plain = _pbes2_decrypt(algorithm, data, candidate, work)
         try:
             return private_keys_from_pkcs8(plain)
         except KeyFileError:
@@ -198,6 +221,7 @@ def read_pfx(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
         keys: list[PrivateKey] = []
         certs: list[bytes] = []
         others: list[str] = []
+        work = _Work()
         for content_info in safes:
             kind = content_info["content_type"].dotted
             if kind == asn1.ID_DATA:
@@ -206,11 +230,14 @@ def read_pfx(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
             elif kind == asn1.ID_ENCRYPTED_DATA:
                 enc = content_info["content"].parse(asn1.EncryptedData)["encrypted_content_info"]
                 bags = _decrypt_safe(
-                    enc["content_encryption_algorithm"], enc["encrypted_content"].native, password
+                    enc["content_encryption_algorithm"],
+                    enc["encrypted_content"].native,
+                    password,
+                    work,
                 )
             else:
                 continue
-            _read_bags(bags, password, keys, certs, others)
+            _read_bags(bags, password, keys, certs, others, work)
         _need_a_dstu_key(keys, others)
     except (KeyFileError, UnsupportedError):
         raise
@@ -219,33 +246,39 @@ def read_pfx(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
     return keys, certs
 
 
-def _decrypt_safe(algorithm, data: bytes, password) -> asn1.SafeContents:
+def _decrypt_safe(algorithm, data: bytes, password, work: _Work) -> asn1.SafeContents:
     """The bags of an encrypted safe, trying each byte form of the password.
 
     A wrong form decrypts to noise, and 1 noise in 256 starts with 0x30, as DER does. So a form
     counts as right only once the plaintext reads as bags; otherwise a right form tried after a
-    wrong one would never be reached.
+    wrong one would never be reached. And 1 noise in 65 536 starts with 30 00, which reads as
+    a safe with no bags. So a form that gives no bags is kept only if no other form gives some.
     """
+    empty = None
     for candidate in password_candidates(password, prefer_utf8=True):
-        plain = _pbes2_decrypt(algorithm, data, candidate)
+        plain = _pbes2_decrypt(algorithm, data, candidate, work)
         try:
             bags = asn1.SafeContents.load(plain)
             for bag in bags:
                 bag["bag_id"]  # parses the bag's fields, where noise fails
         except ValueError:
             continue  # noise: most likely the wrong password
-        return bags
-    raise WrongPasswordError("wrong password, or the key file is damaged")
+        if len(bags):
+            return bags
+        empty = bags
+    if empty is None:
+        raise WrongPasswordError("wrong password, or the key file is damaged")
+    return empty
 
 
 def _read_bags(
-    bags: asn1.SafeContents, password, keys: list, certs: list, others: list[str]
+    bags: asn1.SafeContents, password, keys: list, certs: list, others: list[str], work: _Work
 ) -> None:
     for bag in bags:
         kind = bag["bag_id"].dotted
         if kind in (asn1.SHROUDED_KEY_BAG, asn1.KEY_BAG):
             try:
-                keys.extend(_bag_keys(bag, password))
+                keys.extend(_bag_keys(bag, password, work))
             except _OtherAlgorithm as exc:
                 others.append(exc.algorithm)
         elif kind == asn1.CERT_BAG:
@@ -254,15 +287,15 @@ def _read_bags(
                 certs.append(cert_bag["cert_value"].native)
         elif kind == asn1.SAFE_CONTENTS_BAG:
             nested = bag["bag_value"].parse(asn1.SafeContents)
-            _read_bags(nested, password, keys, certs, others)
+            _read_bags(nested, password, keys, certs, others, work)
 
 
-def _bag_keys(bag: asn1.SafeBag, password) -> list[PrivateKey]:
+def _bag_keys(bag: asn1.SafeBag, password, work: _Work) -> list[PrivateKey]:
     """The keys in a key bag, plain or shrouded (encrypted)."""
     if bag["bag_id"].dotted == asn1.KEY_BAG:
         return _keys_from_info(bag["bag_value"].parse(asn1.DstuPrivateKey))
     info = bag["bag_value"].parse(asn1.EncryptedPrivateKeyInfo)
-    return _decrypt_key(info["encryption_algorithm"], info["encrypted_data"].native, password)
+    return _decrypt_key(info["encryption_algorithm"], info["encrypted_data"].native, password, work)
 
 
 _JKS_MAGIC = b"\xfe\xed\xfe\xed"
@@ -384,7 +417,9 @@ def read_encrypted_pkcs8(data: bytes, password: str | bytes) -> list[PrivateKey]
     """The keys in a PKCS#8 EncryptedPrivateKeyInfo, encrypted with PBES2."""
     try:
         info = asn1.EncryptedPrivateKeyInfo.load(data)
-        return _decrypt_key(info["encryption_algorithm"], info["encrypted_data"].native, password)
+        return _decrypt_key(
+            info["encryption_algorithm"], info["encrypted_data"].native, password, _Work()
+        )
     except (KeyFileError, UnsupportedError):
         raise
     except (ValueError, AttributeError) as exc:  # AttributeError: parameters left out
