@@ -4,6 +4,8 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-28
+
 ### Added
 
 - `verify()` and `unwrap()` take `trusted=`, the CA certificates whose signers you accept, and `trusted_tsa=`, the same for the time-stamping service. The signer's certificate, or the TSA's, must then be signed by one of them, valid at the time of signing. ЦЗО's root issues TSA certificates itself, so it belongs in `trusted_tsa=`, not in `trusted=`. CA certificates with keys other than ДСТУ 4145 are passed over. `check_timestamp()` takes `trusted=` for the TSA.
@@ -68,7 +70,8 @@ The first release.
 
 Not yet proven: a test shift accepted by the fiscal server with a real key, the gate of milestone 0.2.
 
-[Unreleased]: https://github.com/butsyk/uakep/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/butsyk/uakep/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/butsyk/uakep/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/butsyk/uakep/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/butsyk/uakep/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/butsyk/uakep/releases/tag/v0.1.0

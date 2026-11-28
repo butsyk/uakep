@@ -60,6 +60,14 @@ signed = sign(receipt_xml, key, timestamp=post)
 ticket_xml = unwrap(response_body, trusted=[ca])  # checks the signature and its issuer
 ```
 
+## Speed
+
+uakep is pure Python. On an Apple-silicon Mac with Python 3.11, signing takes about 10 ms and verifying 15 ms, or 30 ms with a time-stamp.
+
+Loading a key is the slow part: about 1 s for Key-6.dat and 3 s for a .pfx with two keys, because the password goes through 10 000 hash rounds written in Python. A .jks loads in 30 ms.
+
+Load the key once and keep the `SigningKey`. In async code, call `load_key()` in a thread (`asyncio.to_thread`). `sign_async()` awaits only the time-stamp request; the signing itself runs inline.
+
 ## How correctness is proven
 
 Every layer is checked against ground truth that uakep did not produce, from the curve arithmetic up to the live fiscal server.
