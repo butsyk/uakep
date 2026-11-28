@@ -35,7 +35,12 @@ def encode_signature(curve: Curve, r: int, s: int) -> bytes:
 
 
 def decode_signature(signature: bytes) -> tuple[int, int]:
-    """Split ``r || s``; with an odd length r takes the extra byte."""
+    """Split ``r || s`` in half; with an odd length r takes the extra byte.
+
+    Any length is taken, not only ``signature_size``, because other software writes other
+    lengths. BouncyCastle makes each half one zero byte longer whenever r or s has its top
+    bit set, and shorter when both are small; its verifier splits any length in half too.
+    """
     half = (len(signature) + 1) // 2
     return int.from_bytes(signature[:half], "little"), int.from_bytes(signature[half:], "little")
 

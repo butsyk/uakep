@@ -12,6 +12,7 @@ import random
 import pytest
 
 from uakep.curve import (
+    DSTU_PB_163,
     DSTU_PB_191,
     DSTU_PB_257,
     DSTU_PB_431,
@@ -267,6 +268,35 @@ def test_digest_to_field():
 
 def test_decode_signature_odd_length():
     assert decode_signature(b"\x01\x02\x03") == (0x0201, 0x03)
+
+
+def test_signatures_of_other_lengths_verify():
+    """Other software writes other lengths, and all of them must verify.
+
+    BouncyCastle makes each half one zero byte longer whenever r or s has its top bit set, and
+    writes both shorter when they are small.
+    """
+    digest = bytes(range(32))
+    key = PrivateKey(C257, KAT_D)
+    pub = key.public_key()
+    signature = key.sign(digest)
+    half = signature_size(C257) // 2
+    r, s = signature[:half], signature[half:]
+    assert pub.verify(digest, r + b"\x00" + s + b"\x00")
+    assert pub.verify(digest, r + b"\x00\x00" + s + b"\x00\x00")
+    assert not pub.verify(digest, r + b"\x01" + s + b"\x00")  # padding is zeros, nothing else
+
+    # A signature whose r and s both fit one byte less, on the smallest curve.
+    small = PrivateKey(DSTU_PB_163, 0xD1CE)
+    half = signature_size(DSTU_PB_163) // 2
+    signature = next(
+        signature
+        for signature in (small.sign(digest, nonce=nonce) for nonce in range(1, 2000))
+        if signature[half - 1] == 0 and signature[-1] == 0
+    )
+    shorter = signature[: half - 1] + signature[half:-1]
+    assert len(shorter) == len(signature) - 2
+    assert small.public_key().verify(digest, shorter)
 
 
 def test_private_key_validation_and_repr():
