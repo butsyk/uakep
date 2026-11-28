@@ -19,7 +19,7 @@ from pathlib import Path
 from asn1crypto import core
 
 from . import asn1
-from .asn1 import UnsupportedError
+from .asn1 import MALFORMED, UnsupportedError
 from .cades import SigningKey
 from .certificate import Certificate, CertificateError
 from .dstu4145 import PrivateKey
@@ -189,15 +189,16 @@ def read_pfx(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
         for content_info in safes:
             kind = content_info["content_type"].dotted
             if kind == asn1.ID_DATA:
-                bags = content_info["content"].parse(core.OctetString).native
+                plain = content_info["content"].parse(core.OctetString).native
+                bags = asn1.SafeContents.load(plain)
             elif kind == asn1.ID_ENCRYPTED_DATA:
                 enc = content_info["content"].parse(asn1.EncryptedData)["encrypted_content_info"]
-                bags = _decrypt_any(
+                bags = _decrypt_safe(
                     enc["content_encryption_algorithm"], enc["encrypted_content"].native, password
                 )
             else:
                 continue
-            _read_bags(asn1.SafeContents.load(bags), password, keys, certs, others)
+            _read_bags(bags, password, keys, certs, others)
         _need_a_dstu_key(keys, others)
     except (KeyFileError, UnsupportedError):
         raise
@@ -206,11 +207,22 @@ def read_pfx(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list
     return keys, certs
 
 
-def _decrypt_any(algorithm, data: bytes, password) -> bytes:
+def _decrypt_safe(algorithm, data: bytes, password) -> asn1.SafeContents:
+    """The bags of an encrypted safe, trying each byte form of the password.
+
+    A wrong form decrypts to noise, and 1 noise in 256 starts with 0x30, as DER does. So a form
+    counts as right only once the plaintext reads as bags; otherwise a right form tried after a
+    wrong one would never be reached.
+    """
     for candidate in password_candidates(password, prefer_utf8=True):
         plain = _pbes2_decrypt(algorithm, data, candidate)
-        if plain[:1] == b"\x30":
-            return plain
+        try:
+            bags = asn1.SafeContents.load(plain)
+            for bag in bags:
+                bag["bag_id"]  # parses the bag's fields, where noise fails
+        except ValueError:
+            continue  # noise: most likely the wrong password
+        return bags
     raise WrongPasswordError("wrong password, or the key file is damaged")
 
 
@@ -338,27 +350,31 @@ def read_key_file(data: bytes, password: str | bytes) -> tuple[list[PrivateKey],
     if data[:4] == _JKS_MAGIC or (data[:1] == b"Q" and data[6:10] == _JKS_MAGIC):
         return read_jks(data, password)
     try:
-        outer = core.Sequence.load(data, strict=False)
-        first = outer[0]
-    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        first = core.Sequence.load(data, strict=False)[0]
+        head = first[0] if isinstance(first, core.Sequence) else None  # KeyError if empty
+    except MALFORMED as exc:
         raise KeyFileError("not a key file uakep can read") from exc
     if isinstance(first, core.Integer):
         if first.native == 3:
             return read_pfx(data, password)
         return private_keys_from_pkcs8(data), []  # unencrypted PKCS#8
-    if (
-        isinstance(first, core.Sequence)
-        and len(first)
-        and isinstance(first[0], core.ObjectIdentifier)
-    ):
-        if first[0].dotted == asn1.IIT_STORE:
+    if isinstance(head, core.ObjectIdentifier):
+        if head.dotted == asn1.IIT_STORE:
             return read_key6(data, password), []
-        if first[0].dotted == asn1.PBES2:
-            info = asn1.EncryptedPrivateKeyInfo.load(data)
-            return _decrypt_key(
-                info["encryption_algorithm"], info["encrypted_data"].native, password
-            ), []
+        if head.dotted == asn1.PBES2:
+            return read_encrypted_pkcs8(data, password), []
     raise KeyFileError("not a key file uakep can read")
+
+
+def read_encrypted_pkcs8(data: bytes, password: str | bytes) -> list[PrivateKey]:
+    """The keys in a PKCS#8 EncryptedPrivateKeyInfo, encrypted with PBES2."""
+    try:
+        info = asn1.EncryptedPrivateKeyInfo.load(data)
+        return _decrypt_key(info["encryption_algorithm"], info["encrypted_data"].native, password)
+    except (KeyFileError, UnsupportedError):
+        raise
+    except (ValueError, AttributeError) as exc:  # AttributeError: parameters left out
+        raise KeyFileError(f"cannot read the encrypted private key: {exc}") from exc
 
 
 def _read(source: str | os.PathLike | bytes) -> bytes:

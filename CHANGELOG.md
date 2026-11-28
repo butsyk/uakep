@@ -4,6 +4,11 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Fixed
+
+- `load_key()` opens a PKCS#12 file whose encrypted safe was made with a non-ASCII password in Windows-1251. About 1 such file in 256 used to be refused with the right password: the UTF-8 form, tried first, decrypted to bytes that began like DER and was taken for right. A wrong password on such a file now raises `WrongPasswordError`; about 1 time in 256 it used to raise a plain `KeyFileError`.
+- `load_key()` raises `KeyFileError` for a damaged encrypted PKCS#8 file, or a file whose outer structure is cut short. Such files used to raise a plain `ValueError` or `AttributeError`.
+
 ## [0.1.2] - 2026-11-21
 
 ### Added

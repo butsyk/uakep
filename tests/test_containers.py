@@ -166,6 +166,14 @@ def _pkcs8(key: PrivateKey = KEY) -> bytes:
     ).dump()
 
 
+SALT = b"\x11" * 32
+
+
+def _cipher(password: bytes) -> GOST28147:
+    """The cipher a password opens in the synthetic containers: one PBKDF2 round over SALT."""
+    return GOST28147(pbkdf2(password, SALT, 1))
+
+
 def _pbes2(
     password: bytes,
     plain: bytes,
@@ -174,10 +182,10 @@ def _pbes2(
     cipher: str = asn1.GOST28147_CFB,
     kdf: str = asn1.PBKDF2,
     scheme: str = asn1.PBES2,
+    iv: bytes = b"\x22" * 8,
 ):
-    salt, iv = b"\x11" * 32, b"\x22" * 8
-    encrypted = GOST28147(pbkdf2(password, salt, 1)).encrypt_cfb(iv, plain)
-    kdf_params = {"salt": salt, "iteration_count": 1}
+    encrypted = _cipher(password).encrypt_cfb(iv, plain)
+    kdf_params = {"salt": SALT, "iteration_count": 1}
     if prf is not None:
         kdf_params["prf"] = {"algorithm": prf, "parameters": core.Null()}
     params = asn1.Pbes2Params(
@@ -244,11 +252,39 @@ def test_unencrypted_pkcs8_key_file():
 
 
 @pytest.mark.parametrize(
-    "data", [b"", b"garbage", b"\x30\x03\x01\x01\xff", b"\x30\x05\x30\x03\x06\x01\x2a"]
+    "data",
+    [
+        b"",
+        b"garbage",
+        b"\x30\x03\x01\x01\xff",
+        b"\x30\x05\x30\x03\x06\x01\x2a",
+        b"\x30\x04\x30\x02\x06\x05",  # the first element's OID is cut off
+        b"\x30\x00",
+        b"\x30\x02\x30\x00",
+        b"\x30\x05\x30\x03\x02\x01\x05",  # the first element starts with no OID
+    ],
 )
 def test_unknown_key_files(data):
     with pytest.raises(KeyFileError):
         read_key_file(data, "pw")
+
+
+_PBES2_OID = core.ObjectIdentifier(asn1.PBES2).dump()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        cades._seq(cades._seq(_PBES2_OID, core.Null().dump()), core.OctetString(b"x").dump()),
+        cades._seq(cades._seq(_PBES2_OID), core.OctetString(b"x").dump()),
+        cades._seq(_pbes2(b"pw", _pkcs8())[0].dump(), core.Integer(5).dump()),
+    ],
+    ids=["null-parameters", "no-parameters", "integer-for-the-key"],
+)
+def test_pbes2_damaged_key_files(data):
+    with pytest.raises(KeyFileError) as raised:
+        read_key_file(data, "pw")
+    assert not isinstance(raised.value, WrongPasswordError)  # damage, not a password problem
 
 
 def _oid(oid: str) -> bytes:
@@ -268,9 +304,9 @@ def _data_safe(bags: list[bytes]) -> bytes:
     return _content_info(asn1.ID_DATA, core.OctetString(cades._seq(*bags)).dump())
 
 
-def _encrypted_safe(bags: list[bytes], password: bytes = b"pw") -> bytes:
+def _encrypted_safe(bags: list[bytes], password: bytes = b"pw", **pbes2) -> bytes:
     """A safe whose bags are encrypted, as PKCS#12 files keep their certificates."""
-    algorithm, encrypted = _pbes2(password, cades._seq(*bags))
+    algorithm, encrypted = _pbes2(password, cades._seq(*bags), **pbes2)
     encrypted_data = cades._seq(
         core.Integer(0).dump(),
         cades._seq(_oid(asn1.ID_DATA), algorithm.dump(), cades._der(0x80, encrypted)),
@@ -317,6 +353,48 @@ def test_pfx_damaged():
     no_content = cades._seq(core.Integer(3).dump(), cades._seq(_oid(asn1.ID_DATA)))
     with pytest.raises(KeyFileError):
         read_pfx(no_content, "pw")
+
+
+def test_pfx_safe_opens_when_the_first_password_form_decrypts_to_0x30():
+    """Noise from a wrong form of the password starts with 0x30, as DER does, 1 time in 256.
+
+    The safe is encrypted under the Windows-1251 form of the password. Its IV is picked so that
+    the UTF-8 form, tried first, decrypts to noise starting with 0x30. The right form must
+    still be tried.
+    """
+    right, first = _cipher("Пароль".encode("cp1251")), _cipher("Пароль".encode())
+    iv = next(
+        iv
+        for iv in (n.to_bytes(8, "little") for n in range(10_000))
+        if right.encrypt_block(iv)[0] == first.encrypt_block(iv)[0]
+    )
+    cert = certificate_for(KEY)
+    pfx = _pfx(
+        [
+            _data_safe([_bag(asn1.KEY_BAG, _pkcs8())]),
+            _encrypted_safe([_cert_bag(cert)], "Пароль".encode("cp1251"), iv=iv),
+        ]
+    )
+    assert load_key(pfx, "Пароль").certificate == cert
+
+
+def test_pfx_safe_that_decrypts_to_no_bags_is_a_password_error():
+    """A safe counts as decrypted only once its bags read, not when it merely starts as DER.
+
+    Noise can look like this one: a SEQUENCE holding an INTEGER. A wrong password whose noise
+    started with 0x30 used to give a plain KeyFileError, not a WrongPasswordError.
+    """
+    noise = _encrypted_safe([core.Integer(5).dump()])
+    pfx = _pfx([_data_safe([_bag(asn1.KEY_BAG, _pkcs8())]), noise])
+    with pytest.raises(WrongPasswordError):
+        read_pfx(pfx, "pw")
+
+
+def test_pfx_safe_in_a_cipher_uakep_lacks():
+    """A cipher uakep does not have is UnsupportedError, never taken for a wrong password."""
+    kalyna = _encrypted_safe([_cert_bag(certificate_for(KEY))], cipher="1.2.804.2.1.1.1.1.1.3.5.2")
+    with pytest.raises(UnsupportedError, match="cipher"):
+        read_pfx(_pfx([_data_safe([_bag(asn1.KEY_BAG, _pkcs8())]), kalyna]), "pw")
 
 
 # -- Java KeyStore -------------------------------------------------------------------------

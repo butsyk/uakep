@@ -40,7 +40,7 @@ from .conftest import (
     sample_tsa_certificate,
     time_limit,
 )
-from .test_containers import KEY, _pkcs8, sample_jks, sample_pfx
+from .test_containers import KEY, _encrypted_key, _pkcs8, sample_jks, sample_pfx
 from .test_keystore import _make_key6
 
 ROUNDS = int(os.environ.get("UAKEP_MUTATION_ROUNDS", "250"))
@@ -160,12 +160,20 @@ def key_files() -> dict[str, tuple[bytes, str, Certificate | None]]:
         "dstu-engine key.jks": (jks, "qwerty", certificate_for(jks_key)),
         "Key-6.dat": (_make_key6(plain, b"pw", gost34311), "pw", certificate_for(first)),
         "PKCS#8 with IIT attributes": (plain, "", certificate_for(first)),
+        "PKCS#8 encrypted with PBES2": (_encrypted_key(b"pw"), "pw", certificate_for(KEY)),
     }
 
 
 @pytest.mark.parametrize(
     "name",
-    ["PKCS#12", "Java KeyStore", "dstu-engine key.jks", "Key-6.dat", "PKCS#8 with IIT attributes"],
+    [
+        "PKCS#12",
+        "Java KeyStore",
+        "dstu-engine key.jks",
+        "Key-6.dat",
+        "PKCS#8 with IIT attributes",
+        "PKCS#8 encrypted with PBES2",
+    ],
 )
 def test_damaged_key_files_fail_cleanly(name, key_files, monkeypatch):
     # One hash stands in for Key-6.dat's 10 000: the container logic is what is tested.
