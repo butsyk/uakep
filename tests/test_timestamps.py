@@ -23,6 +23,7 @@ from uakep.kupyna import kupyna256
 from uakep.tsp import TimeStamp, TimeStampError
 
 from .conftest import (
+    LOCAL_TSA_YEARS,
     SAMPLE_STAMP_TIME,
     TEST_TSA_POLICY,
     LocalTsa,
@@ -33,7 +34,7 @@ from .conftest import (
 )
 
 KEY = PrivateKey(DSTU_PB_257, 0x2A45EAFE4CD469F811737780C57253360FBCC58E134C9A1FDCD10B0E4529A143)
-CERT = certificate_for(KEY)  # names ЦЗО's test TSA in subjectInfoAccess
+CERT = certificate_for(KEY, valid=LOCAL_TSA_YEARS)  # names ЦЗО's test TSA in subjectInfoAccess
 TSA_KEY = PrivateKey(
     DSTU_PB_257, 0x5D1C0A7B3E29F4686C10B8E6F3A2D4C1B0E9F8A7D6C5B4A39281706F5E4D3C2B
 )
@@ -170,7 +171,7 @@ def test_offline_documents_get_no_timestamp():
 
 
 def test_kupyna_family_signature_gets_a_kupyna_timestamp():
-    cert = certificate_for(KEY, "DSTU-7564_sign.cer")
+    cert = certificate_for(KEY, "DSTU-7564_sign.cer", valid=LOCAL_TSA_YEARS)
     tsa = LocalTsa(TSA_KEY)
     signed = cades.sign(b"data", SigningKey(KEY, cert), timestamp=tsa)
     expected = tsp.request(cades.KUPYNA_256, kupyna256(_signature(signed)))

@@ -4,7 +4,8 @@ Each sample is damaged at random a few hundred times: a bit flipped, a byte repl
 cut out, the end cut off. Whatever comes out, uakep must answer in time, and with a result or
 one of the errors it documents: nothing else may escape.
 
-* Signed data: verify() gives a result, a SignatureError or an UnsupportedError.
+* Signed data: verify() gives a result, a SignatureError or an UnsupportedError, with or
+  without trusted CA certificates.
 * Certificates: Certificate.load() and every field give a value, a CertificateError or an
   UnsupportedError.
 * Key files: load_key() gives a key, a KeyFileError or an UnsupportedError, and a
@@ -36,6 +37,7 @@ from uakep.keystore import private_keys_from_pkcs8, read_key_file
 from .conftest import (
     CERTIFICATE_FIELDS,
     certificate_for,
+    czo_chain,
     data_file,
     sample_tsa_certificate,
     time_limit,
@@ -67,12 +69,23 @@ def _damage(data: bytes, at: int, rng: random.Random) -> tuple[str, bytes]:
     return kind, bytes(damaged)
 
 
-@pytest.mark.parametrize(("folder", "name"), SAMPLES)
-def test_damaged_samples_fail_cleanly(folder, name):
+@pytest.mark.parametrize(
+    ("folder", "name", "trusted"),
+    [
+        *((folder, name, False) for folder, name in SAMPLES),
+        # ЦЗО's CA and root, as trusted and trusted_tsa: the signer's and the TSA's
+        # certificates are read and checked against them too.
+        ("czo", "DSTU_CAdES-X_Long-Full.p7s", True),
+        ("czo", "DSTU-7564_CAdES-X_Long-Full.p7s", True),
+    ],
+)
+def test_damaged_samples_fail_cleanly(folder, name, trusted):
     good = data_file(folder, name)
-    rng = random.Random(name)
+    _, ca, root = czo_chain()
+    lists = {"trusted": [ca], "trusted_tsa": [root]} if trusted else {}
+    rng = random.Random(f"{name} trusted" if trusted else name)
     # Leave the document itself alone: damage there only changes its hash.
-    document = verify(good).content
+    document = verify(good, **lists).content
     start = good.index(document)
     places = [*range(start), *range(start + len(document), len(good))]
     verified = refused = 0
@@ -81,7 +94,7 @@ def test_damaged_samples_fail_cleanly(folder, name):
         kind, damaged = _damage(good, at, rng)
         try:
             with time_limit(10):
-                verify(damaged)
+                verify(damaged, **lists)
             verified += 1
         except (SignatureError, UnsupportedError):
             refused += 1

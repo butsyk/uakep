@@ -11,6 +11,7 @@ the signer's certificate. Async callers use ``await sign_async(..., timestamp=as
 Offline documents are signed without ``timestamp``.
 """
 
+from collections.abc import Iterable
 from importlib.metadata import PackageNotFoundError, version
 
 from .asn1 import UnsupportedError
@@ -25,13 +26,23 @@ except PackageNotFoundError:  # running from a source tree that is not installed
     __version__ = "0+unknown"
 
 
-def unwrap(signed: bytes, *, detached_content: bytes | None = None) -> bytes:
+def unwrap(
+    signed: bytes,
+    *,
+    detached_content: bytes | None = None,
+    trusted: Iterable[Certificate] | None = None,
+    trusted_tsa: Iterable[Certificate] | None = None,
+) -> bytes:
     """Check the ДСТУ 4145 signature on CAdES signed data and return the signed data.
 
-    Raises SignatureError when the signature, or a signature time-stamp, does not verify.
-    Certificate chains and revocation are not checked.
+    Raises SignatureError when the signature, a signature time-stamp or the signer's
+    certificate does not check out, as verify() describes. With ``trusted``, the CA
+    certificates whose signers you accept, the signer's certificate must be issued by one of
+    them; ``trusted_tsa`` does the same for the TSA's. Revocation is not checked.
     """
-    return verify(signed, detached_content=detached_content).content
+    return verify(
+        signed, detached_content=detached_content, trusted=trusted, trusted_tsa=trusted_tsa
+    ).content
 
 
 __all__ = [

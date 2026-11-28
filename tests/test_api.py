@@ -9,12 +9,12 @@ from uakep import SignatureError, load_key, sign, sign_async, unwrap
 from uakep.curve import DSTU_PB_257
 from uakep.dstu4145 import PrivateKey
 
-from .conftest import LocalTsa, certificate_for, data_file
+from .conftest import LOCAL_TSA_YEARS, LocalTsa, certificate_for, data_file
 
 
 def test_online_document_with_a_signature_timestamp():
     signer = PrivateKey(DSTU_PB_257, 0x5EED)
-    key = uakep.SigningKey(signer, certificate_for(signer))
+    key = uakep.SigningKey(signer, certificate_for(signer, valid=LOCAL_TSA_YEARS))
     tsa = LocalTsa(PrivateKey(DSTU_PB_257, 0x75A))
     signed = sign(b"<CHECK/>", key, timestamp=tsa)
     assert unwrap(signed) == b"<CHECK/>"

@@ -171,6 +171,11 @@ class Certificate:
         """The issuer Name exactly as encoded, for IssuerAndSerialNumber and IssuerSerial."""
         return self._tbs["issuer"].dump()
 
+    @property
+    def subject_der(self) -> bytes:
+        """The subject Name exactly as encoded: a CA's is the issuer_der of what it issued."""
+        return self._tbs["subject"].dump()
+
     @_field
     def subject_key_identifier(self) -> bytes | None:
         ext = self._extensions.get("2.5.29.14")

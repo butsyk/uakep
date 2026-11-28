@@ -19,6 +19,7 @@ from uakep.curve import DSTU_PB_257, DSTU_PB_431
 from uakep.gost28147 import DEFAULT_SBOX, pack_sbox
 from uakep.gost34311 import gost34311
 
+from . import conftest
 from .conftest import (
     CERTIFICATE_FIELDS,
     data_file,
@@ -54,15 +55,7 @@ def tax_tsa():
 @pytest.fixture(scope="module")
 def czo_chain():
     """(signer, CA, root) from ЦЗО's CAdES-X Long-Full example."""
-    sd = _signed_data("czo", "DSTU_CAdES-X_Long-Full.p7s")
-    signer = Certificate(sd["certificates"][0].dump())
-    values = next(
-        a["values"][0]
-        for a in sd["signer_infos"][0]["unsigned_attrs"]
-        if a["type"].dotted == "1.2.840.113549.1.9.16.2.23"  # certificateValues
-    )
-    ca, root = (Certificate(c.dump()) for c in core.SequenceOf.load(values.dump(), spec=core.Any))
-    return signer, ca, root
+    return conftest.czo_chain()
 
 
 def test_tax_signer_certificate(tax_signer):
@@ -203,8 +196,10 @@ def test_non_dstu_key_is_unsupported():
 
 
 def test_issuer_der_is_the_issuers_subject_bytes(czo_chain):
-    signer, ca, _ = czo_chain
+    signer, ca, root = czo_chain
     assert signer.issuer_der == asn1.Certificate.load(ca.der)["tbs_certificate"]["subject"].dump()
+    assert signer.issuer_der == ca.subject_der and ca.issuer_der == root.subject_der
+    assert signer.subject_der != ca.subject_der
 
 
 def test_info_access_without_the_wanted_method():

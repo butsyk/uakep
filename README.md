@@ -10,7 +10,7 @@ No native binaries, no Java, no Node: the goal is `pip install` and sign.
 
 ## Status
 
-Alpha: the API may change before 1.0. uakep reads key files, signs with a time-stamp, and verifies the tax service's samples and ЦЗО's examples. It is not yet proven against the live fiscal server: a test shift signed with a real key is the gate of milestone 0.2 (see the [roadmap](https://github.com/butsyk/uakep/blob/main/ROADMAP.md)). Until then, `unwrap()` checks that an answer is signed, not that the fiscal server signed it.
+Alpha: the API may change before 1.0. uakep reads key files, signs with a time-stamp, and verifies the tax service's samples and ЦЗО's examples. It is not yet proven against the live fiscal server: a test shift signed with a real key is the gate of milestone 0.2 (see the [roadmap](https://github.com/butsyk/uakep/blob/main/ROADMAP.md)). Until then, `unwrap()` checks that an answer is signed, and with `trusted=` which CA issued the signer's certificate, but not that the signer is the fiscal server.
 
 ## Why it exists
 
@@ -56,7 +56,8 @@ signed = sign(receipt_xml, key, timestamp=post)
 # offline documents: sign(receipt_xml, key), without a time-stamp
 
 # POST `signed` to https://fs.tax.gov.ua:8643/fs/doc as application/octet-stream
-ticket_xml = unwrap(response_body)  # checks the signature
+# trusted: the CA certificates (Certificate.load) whose signers you accept
+ticket_xml = unwrap(response_body, trusted=[ca])  # checks the signature and its issuer
 ```
 
 ## How correctness is proven

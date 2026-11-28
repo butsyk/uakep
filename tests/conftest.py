@@ -6,6 +6,7 @@ The peer is a compatibility check, not a source of truth.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -107,12 +108,13 @@ def official_curves() -> dict[int, tuple]:
     return curves
 
 
-def certificate_for(key, template="DSTU_sign.cer"):
+def certificate_for(key, template="DSTU_sign.cer", *, valid=None):
     """A copy of a certificate carrying ``key``'s public key and key identifier.
 
     ``template`` names a ЦЗО test certificate, or is a Certificate. The issuer's signature on
-    the copy no longer matches; CMS signing and verification do not look at it. The ДСТУ 7564
-    template gives a Купина certificate.
+    the copy no longer matches; CMS signing and verification do not look at it unless they are
+    given trusted CA certificates. The ДСТУ 7564 template gives a Купина certificate.
+    ``valid``, a (not_before, not_after) pair, replaces the template's validity.
     """
     from asn1crypto import core, x509
 
@@ -146,9 +148,72 @@ def certificate_for(key, template="DSTU_sign.cer"):
     )
     others = [e for e in tbs["extensions"] if e["extn_id"].dotted != "2.5.29.14"]
     tbs["extensions"] = x509.Extensions([*others, ski])
+    if valid is not None:
+        tbs["validity"] = x509.Validity(
+            {
+                "not_before": x509.Time(name="utc_time", value=valid[0]),
+                "not_after": x509.Time(name="utc_time", value=valid[1]),
+            }
+        )
     fields = ("tbs_certificate", "signature_algorithm", "signature_value")
     cert = asn1.Certificate({name: cert[name] for name in fields})
     return Certificate(cert.dump())
+
+
+# A signer valid now and then while LocalTsa's certificate is (2017-11-01 to 2022-11-01), so the
+# local TSA's stamps fall inside both.
+LOCAL_TSA_YEARS = (datetime(2018, 1, 1, tzinfo=UTC), datetime(2022, 1, 1, tzinfo=UTC))
+
+
+def issued_by(cert, ca_key, ca, *, algorithm=None, digest=None):
+    """``cert`` issued by ``ca``: its issuer set to ``ca``'s subject, its TBSCertificate signed
+    with ``ca_key`` under ``algorithm`` over ``digest`` (ДСТУ 4145 over ГОСТ 34.311 by default).
+    """
+    from asn1crypto import core, x509
+
+    from uakep import asn1, cades
+    from uakep.certificate import Certificate
+    from uakep.gost34311 import gost34311
+
+    algorithm = algorithm or asn1.DSTU4145_LE
+    parsed = asn1.Certificate.load(cert.der)
+    tbs = parsed["tbs_certificate"]
+    tbs["issuer"] = x509.Name.load(ca.subject_der)
+    tbs["signature"] = {"algorithm": algorithm}
+    tbs = asn1.TbsCertificate.load(tbs.dump())
+    signature = ca_key.sign((digest or gost34311)(tbs.dump()))
+    value = cades._der(0x03, b"\x00" + core.OctetString(signature).dump())
+    signed = asn1.Certificate(
+        {
+            "tbs_certificate": tbs,
+            "signature_algorithm": {"algorithm": algorithm},
+            "signature_value": core.BitString.load(value),
+        }
+    )
+    return Certificate(signed.dump())
+
+
+@functools.cache
+def czo_chain():
+    """(signer, CA, root) of ЦЗО's CAdES-X Long-Full example.
+
+    Its certificateValues attribute holds ЦЗО's test CA and root certificates: the CA signed
+    the certificates of the examples' signers and TSA, the root signed the CA's.
+    """
+    from asn1crypto import core
+
+    from uakep import asn1
+    from uakep.certificate import Certificate
+
+    sd = asn1.ContentInfo.load(data_file("czo", "DSTU_CAdES-X_Long-Full.p7s"))["content"]
+    signer = Certificate(sd["certificates"][0].dump())
+    values = next(
+        a["values"][0]
+        for a in sd["signer_infos"][0]["unsigned_attrs"]
+        if a["type"].dotted == "1.2.840.113549.1.9.16.2.23"  # certificateValues
+    )
+    ca, root = (Certificate(c.dump()) for c in core.SequenceOf.load(values.dump(), spec=core.Any))
+    return signer, ca, root
 
 
 # Every public field of a Certificate that is read from its bytes.
@@ -160,6 +225,7 @@ CERTIFICATE_FIELDS = (
     "can_sign",
     "extended_key_usage",
     "issuer_der",
+    "subject_der",
     "subject_key_identifier",
     "authority_key_identifier",
     "tsp_url",
