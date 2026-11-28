@@ -18,7 +18,7 @@ from typing import TypeVar
 from asn1crypto import core, x509
 
 from . import asn1
-from .asn1 import MALFORMED, UnsupportedError
+from .asn1 import MALFORMED, UakepError, UnsupportedError, as_bytes
 from .dstu4145 import PublicKey
 
 _T = TypeVar("_T")
@@ -31,12 +31,12 @@ _AD_OCSP = "1.3.6.1.5.5.7.48.1"
 _PEM = re.compile(rb"-----BEGIN [A-Z0-9 ]+-----(.+?)-----END [A-Z0-9 ]+-----", re.S)
 
 
-class CertificateError(ValueError):
-    """Bytes that are not a certificate uakep can read."""
+class CertificateError(UakepError):
+    """A certificate uakep cannot read, or cannot use where it was given."""
 
 
 def _to_der(data: bytes) -> bytes:
-    data = bytes(data)
+    data = as_bytes(data, "data")
     if data[:1] == b"\x30":
         return data
     match = _PEM.search(data)
@@ -74,7 +74,7 @@ class Certificate:
     """
 
     def __init__(self, der: bytes) -> None:
-        self.der = bytes(der)
+        self.der = as_bytes(der, "der")
         try:
             self._cert = asn1.Certificate.load(self.der)
             self._tbs = self._cert["tbs_certificate"]
@@ -144,6 +144,11 @@ class Certificate:
     # -- what for, and when ----------------------------------------------------------------
 
     def is_valid_at(self, when: datetime) -> bool:
+        """Whether ``when``, a datetime with a time zone, is inside the validity period."""
+        if not isinstance(when, datetime) or when.utcoffset() is None:
+            raise TypeError(
+                "is_valid_at() needs a datetime with a time zone, such as datetime.now(UTC)"
+            )
         return self.not_before <= when <= self.not_after
 
     @_field

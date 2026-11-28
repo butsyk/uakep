@@ -139,6 +139,24 @@ def test_load_key_accepts_paths_and_bytes(tmp_path):
             assert key.private_key.d == KEY.d and key.certificate == cert
 
 
+@pytest.mark.parametrize("password", [None, 5, ["tect4"]])
+def test_load_key_password_must_be_text_or_bytes(password):
+    """None used to escape as an AttributeError, or be blamed on the key file."""
+    message = rf"^password must be str or bytes, not {type(password).__name__}$"
+    for key_file in (KEY6, PFX, JKS, _pkcs8()):
+        with pytest.raises(TypeError, match=message):
+            load_key(key_file, password, certificate=certificate_for(KEY))
+
+
+def test_key_file_contents_must_be_bytes():
+    with pytest.raises(TypeError, match=r"^key_file must be bytes, not str$"):
+        read_key_file("Key-6.dat", "tect4")  # load_key() takes a str for a path
+    cert = certificate_for(KEY)
+    for kind in (bytes, bytearray):
+        assert load_key(kind(_pkcs8()), kind(b"unused"), certificate=cert).certificate == cert
+    assert read_key_file(memoryview(_pkcs8()), "unused")[0][0].d == KEY.d
+
+
 def test_load_key_certificate_for_another_key():
     stranger = certificate_for(PrivateKey(DSTU_PB_257, 31337))
     with pytest.raises(KeyFileError, match="no key in the key file matches"):

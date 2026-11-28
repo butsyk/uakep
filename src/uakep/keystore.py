@@ -19,7 +19,7 @@ from pathlib import Path
 from asn1crypto import core
 
 from . import asn1
-from .asn1 import MALFORMED, UnsupportedError
+from .asn1 import MALFORMED, UakepError, UnsupportedError, as_bytes
 from .cades import SigningKey
 from .certificate import Certificate, CertificateError
 from .dstu4145 import PrivateKey
@@ -29,7 +29,7 @@ from .gost34311 import gost34311, key6_kdf, pbkdf2
 _KEY_ALGORITHMS = {asn1.DSTU4145_LE, asn1.DSTU4145_KUPYNA}
 
 
-class KeyFileError(ValueError):
+class KeyFileError(UakepError):
     """A key container that cannot be read."""
 
 
@@ -346,7 +346,9 @@ def _jks_key(protected: bytes, password: str) -> list[PrivateKey]:
 
 def read_key_file(data: bytes, password: str | bytes) -> tuple[list[PrivateKey], list[bytes]]:
     """Keys and DER certificates from any supported container, recognised by its contents."""
-    data = bytes(data)
+    data = as_bytes(data, "key_file")
+    if not isinstance(password, str | bytes | bytearray):
+        raise TypeError(f"password must be str or bytes, not {type(password).__name__}")
     if data[:4] == _JKS_MAGIC or (data[:1] == b"Q" and data[6:10] == _JKS_MAGIC):
         return read_jks(data, password)
     try:

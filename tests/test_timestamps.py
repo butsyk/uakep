@@ -344,8 +344,13 @@ def test_malformed_tokens_are_timestamp_errors():
             "gen_time": core.GeneralizedTime.load(b"\x18\x0e20200721073728"),
         }
     ).dump()
-    with pytest.raises(TimeStampError, match=r"^cannot read the token: can't compare"):
+    with pytest.raises(TimeStampError, match=r"^the token's time names no time zone$"):
         cades.check_timestamp(tsa.token(local_time), signature)
+    with pytest.raises(SignatureError, match=r"check out: the token's time names no time zone$"):
+        cades.verify(_with_tokens(tsa.token(local_time)))
+    # without its TSA's certificate the token is not checked that far
+    bare = tsa.token(local_time, attach_certificate=False)
+    assert cades.verify(_with_tokens(bare)).unchecked_timestamps == 1
 
     # a messageDigest attribute holding an INTEGER where the hash should be
     good = tsa.stamp(asn1.GOST34311, signature)
@@ -478,6 +483,15 @@ def test_a_given_tsa_certificate_signed_in_another_algorithm_still_stands_in():
     )
     result = cades.verify(_with_tokens(token), tsa_certificates=[ecdsa_signed])
     assert result.timestamp.certificate == ecdsa_signed
+
+
+def test_check_timestamp_takes_bytes_only():
+    _, _, signature, token = _sample("receipt.xml.signed")
+    with pytest.raises(TypeError, match=r"^token must be bytes, not str$"):
+        cades.check_timestamp("token", signature)
+    with pytest.raises(TypeError, match=r"^data must be bytes, not int$"):
+        cades.check_timestamp(token, 5)
+    assert cades.check_timestamp(bytearray(token), memoryview(signature))
 
 
 def test_time_stamps_inside_a_token_are_not_followed():

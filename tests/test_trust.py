@@ -18,7 +18,7 @@ signers outside their validity, a certificate not meant for signing.
 from datetime import UTC, datetime
 
 import pytest
-from asn1crypto import x509
+from asn1crypto import core, x509
 
 from uakep import asn1, cades, unwrap
 from uakep.asn1 import UnsupportedError
@@ -75,7 +75,9 @@ def _sign(cert: Certificate, *, signing_time=None, tsa=None) -> bytes:
     """Signed data over b"x" by KEY, naming ``cert``; with a signingTime and a token if given."""
     signing = cades._Signing(b"x", cert, KEY.sign)
     if signing_time is not None:
-        when = x509.Time(name="utc_time", value=signing_time)
+        when = signing_time  # a datetime, or the attribute's value as it should be encoded
+        if isinstance(when, datetime):
+            when = x509.Time(name="utc_time", value=when)
         inner = asn1.Attributes.load(signing.attrs).contents
         signing.attrs = cades._der(0x31, inner + cades._attribute(asn1.ID_SIGNING_TIME, when))
         signing.signature = KEY.sign(cades._DIGESTS[signing.digest_oid](signing.attrs))
@@ -239,6 +241,17 @@ def test_the_signer_must_be_valid_at_its_signing_time():
         cades.verify(_sign(cert, signing_time=_utc(2023, 5, 1)))
     assert cades.verify(_sign(cert, signing_time=_utc(2025, 5, 1))).signing_time == _utc(2025, 5, 1)
     assert cades.verify(_sign(cert)).signing_time is None  # no time known: nothing to compare
+
+
+def test_a_signing_time_without_a_time_zone_dates_nothing():
+    """RFC 5652 wants signingTime in UTC. One with no zone at all cannot be compared."""
+    local_time = core.GeneralizedTime.load(b"\x18\x0e20250501000000")
+    cert = certificate_for(KEY, valid=LOCAL_TSA_YEARS)
+    with pytest.raises(SignatureError, match=r"^the signingTime attribute names no time zone$"):
+        cades.verify(_sign(cert, signing_time=local_time))
+    # with a checked stamp, the stamp dates the signature and the signingTime is only reported
+    stamped = cades.verify(_sign(cert, signing_time=local_time, tsa=LocalTsa(TSA_KEY)))
+    assert stamped.signing_time == datetime(2025, 5, 1) and stamped.timestamp
 
 
 def test_a_checked_stamp_outranks_the_signing_time():

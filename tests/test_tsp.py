@@ -93,6 +93,13 @@ def test_unreadable_response(garbage):
         tsp.token_from_response(garbage)
 
 
+@pytest.mark.parametrize("answer", ["<html>Bad Gateway</html>", None, 5])
+def test_a_response_that_is_not_bytes_is_the_callers_mistake(answer):
+    """post() must return the response body: not its text, and not the HTTP client's object."""
+    with pytest.raises(TypeError, match=r"^the TSA's response must be bytes, not "):
+        tsp.token_from_response(answer)
+
+
 def test_read_tst_info_of_the_receipt_sample():
     _, _, tst = _sample("receipt.xml.signed")
     info = tsp.read_tst_info(tst)

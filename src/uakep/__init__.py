@@ -14,7 +14,7 @@ Offline documents are signed without ``timestamp``.
 from collections.abc import Iterable
 from importlib.metadata import PackageNotFoundError, version
 
-from .asn1 import UnsupportedError
+from .asn1 import UakepError, UnsupportedError
 from .cades import SignatureError, SigningKey, Verified, sign, sign_async, verify
 from .certificate import Certificate, CertificateError
 from .keystore import KeyFileError, WrongPasswordError, load_key
@@ -59,6 +59,7 @@ __all__ = [
     "SigningKey",
     "TimeStamp",
     "TimeStampError",
+    "UakepError",
     "UnsupportedError",
     "Verified",
     "WrongPasswordError",

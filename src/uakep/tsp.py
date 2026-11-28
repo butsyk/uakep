@@ -23,7 +23,7 @@ ID_KP_TIME_STAMPING = "1.3.6.1.5.5.7.3.8"
 _GRANTED = ("granted", "granted_with_mods")
 
 
-class TimeStampError(ValueError):
+class TimeStampError(asn1.UakepError):
     """A time-stamp the TSA refused, or a token that does not check out."""
 
 
@@ -65,8 +65,9 @@ def request(digest_algorithm: str, digest: bytes) -> bytes:
 
 def token_from_response(response: bytes) -> bytes:
     """The token from a TSA's DER TimeStampResp; raise TimeStampError if it was refused."""
+    response = asn1.as_bytes(response, "the TSA's response")
     try:
-        resp = asn1.TimeStampResp.load(bytes(response))
+        resp = asn1.TimeStampResp.load(response)
         info = resp["status"]
         status = info["status"].native
         text = "; ".join(info["status_string"].native or [])

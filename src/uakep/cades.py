@@ -21,8 +21,8 @@ from typing import TypeVar
 from asn1crypto import core, x509
 
 from . import asn1, tsp
-from .asn1 import MALFORMED, UnsupportedError
-from .certificate import Certificate
+from .asn1 import MALFORMED, UakepError, UnsupportedError, as_bytes
+from .certificate import Certificate, CertificateError
 from .dstu4145 import PrivateKey
 from .gost34311 import gost34311
 from .kupyna import kupyna
@@ -44,7 +44,7 @@ Post = Callable[[str, bytes], bytes]
 AsyncPost = Callable[[str, bytes], Awaitable[bytes]]
 
 
-class SignatureError(ValueError):
+class SignatureError(UakepError):
     """Signed data that does not verify, or is not signed data uakep can check."""
 
 
@@ -61,7 +61,7 @@ class SigningKey:
 
     def __post_init__(self) -> None:
         if self.certificate.public_key != self.private_key.public_key():
-            raise ValueError("the certificate was not issued for this private key")
+            raise CertificateError("the certificate was not issued for this private key")
 
 
 @dataclass(frozen=True)
@@ -164,11 +164,11 @@ class _Signing:
         self, content: bytes, certificate: Certificate, sign_digest: Callable[[bytes], bytes]
     ) -> None:
         if certificate.subject_key_identifier is None:
-            raise ValueError("the certificate has no subjectKeyIdentifier to name the signer")
-        self.content = content
+            raise CertificateError("the certificate has no subjectKeyIdentifier to name the signer")
+        self.content = as_bytes(content, "content")
         self.certificate = certificate
         self.digest_oid, self.signature_oid = _digest_for(certificate)
-        self.attrs = signed_attributes(content, certificate)
+        self.attrs = signed_attributes(self.content, certificate)
         self.signature = sign_digest(_DIGESTS[self.digest_oid](self.attrs))
 
     def timestamp_request(self) -> tuple[str, bytes]:
@@ -231,7 +231,7 @@ def sign(content: bytes, key: SigningKey, *, timestamp: Post | None = None) -> b
     body. It is called once, with the URL of the TSA named in the signer's certificate.
     Offline documents go without one.
     """
-    signing = _Signing(bytes(content), key.certificate, key.private_key.sign)
+    signing = _Signing(content, key.certificate, key.private_key.sign)
     if timestamp is None:
         return signing.signed_data()
     return signing.signed_data(timestamp(*signing.timestamp_request()))
@@ -241,7 +241,7 @@ async def sign_async(
     content: bytes, key: SigningKey, *, timestamp: AsyncPost | None = None
 ) -> bytes:
     """``sign`` for async callers: ``timestamp`` is awaited. Signing itself runs inline."""
-    signing = _Signing(bytes(content), key.certificate, key.private_key.sign)
+    signing = _Signing(content, key.certificate, key.private_key.sign)
     if timestamp is None:
         return signing.signed_data()
     return signing.signed_data(await timestamp(*signing.timestamp_request()))
@@ -313,6 +313,9 @@ def verify(
     In all three lists, a certificate with a key other than ДСТУ 4145 is passed over, and a
     damaged one is a CertificateError.
     """
+    signed = as_bytes(signed, "signed")
+    if detached_content is not None:
+        detached_content = as_bytes(detached_content, "detached_content")
     cas, tsa_cas = _trusted_cas(trusted), _trusted_cas(trusted_tsa)
     tsas = _given_tsas(tsa_certificates)
     return _guarded(lambda: _verify_document(signed, detached_content, cas, tsa_cas, tsas))
@@ -345,7 +348,10 @@ def _verify_document(
     """The signature, then its time-stamps, then its signer's certificate."""
     sig = _verify_signature(signed, detached_content, ())
     stamp, unchecked = _signature_timestamps(sig.tokens, sig.value, trusted_tsa, tsa_certificates)
-    _check_signer(sig.certificate, stamp.time if stamp else sig.signing_time, trusted)
+    when = stamp.time if stamp else sig.signing_time
+    if when is not None and when.utcoffset() is None:  # a checked stamp's time has its zone
+        raise SignatureError("the signingTime attribute names no time zone")
+    _check_signer(sig.certificate, when, trusted)
     return Verified(
         sig.content, sig.certificate, sig.digest_algorithm, sig.signing_time, stamp, unchecked
     )
@@ -429,7 +435,7 @@ def _verify_signature(
     signed: bytes, detached_content: bytes | None, certificates: Iterable[Certificate]
 ) -> _Signature:
     """The one signature in ``signed``, checked; ``certificates`` may hold its signer's."""
-    info = asn1.ContentInfo.load(bytes(signed))
+    info = asn1.ContentInfo.load(signed)
     if info["content_type"].dotted != asn1.ID_SIGNED_DATA:
         raise SignatureError("not signed data")
     signed_data = info["content"]
@@ -456,7 +462,7 @@ def _verify_signature(
     if content is None:
         if detached_content is None:
             raise SignatureError("the data is not attached; pass it as detached_content")
-        content = bytes(detached_content)
+        content = detached_content
     digest = _DIGESTS.get(digest_oid)
     if digest is None:
         raise UnsupportedError(f"digest algorithm {digest_oid}")
@@ -525,6 +531,7 @@ def check_timestamp(
     of those CA certificates, valid at the stamped time. In both lists, a certificate with a
     key other than ДСТУ 4145 is passed over, and a damaged one is a CertificateError.
     """
+    token, data = as_bytes(token, "token"), as_bytes(data, "data")
     cas = _trusted_cas(trusted)
     tsas = _given_tsas(tsa_certificates)
     try:
@@ -545,7 +552,7 @@ def _check_timestamp(
     trusted: tuple[Certificate, ...] | None,
     certificates: tuple[Certificate, ...],
 ) -> TimeStamp | None:
-    info = asn1.ContentInfo.load(bytes(token))
+    info = asn1.ContentInfo.load(token)
     if info["content_type"].dotted != asn1.ID_SIGNED_DATA:
         raise TimeStampError("the token is not signed data")
     econtent = info["content"]["encap_content_info"]
@@ -557,7 +564,7 @@ def _check_timestamp(
     digest = _DIGESTS.get(tst.digest_algorithm)
     if digest is None:
         raise UnsupportedError(f"time-stamp digest algorithm {tst.digest_algorithm}")
-    if tst.imprint != digest(bytes(data)):
+    if tst.imprint != digest(data):
         raise TimeStampError("the time-stamp is for other data")
     try:
         tsa = _guarded(lambda: _verify_signature(token, None, certificates)).certificate
@@ -569,6 +576,8 @@ def _check_timestamp(
         raise TimeStampError(f"the TSA's signature: {exc}") from exc
     if tsp.ID_KP_TIME_STAMPING not in tsa.extended_key_usage:
         raise TimeStampError("the token's signer is not a time-stamping authority")
+    if tst.time.utcoffset() is None:
+        raise TimeStampError("the token's time names no time zone")
     if not tsa.is_valid_at(tst.time):
         raise TimeStampError("the TSA's certificate was not valid at the stamped time")
     problem = None if trusted is None else _issuer_problem(tsa, trusted, tst.time)

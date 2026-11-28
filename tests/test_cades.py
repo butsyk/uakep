@@ -13,7 +13,7 @@ from asn1crypto import core, x509
 from uakep import asn1, cades
 from uakep.asn1 import UnsupportedError
 from uakep.cades import SignatureError, SigningKey, Verified
-from uakep.certificate import Certificate
+from uakep.certificate import Certificate, CertificateError
 from uakep.curve import DSTU_PB_257
 from uakep.dstu4145 import PrivateKey
 from uakep.gost34311 import gost34311
@@ -144,7 +144,7 @@ def test_kupyna_family_certificate_signs_kupyna():
 
 
 def test_signing_key_must_match_its_certificate():
-    with pytest.raises(ValueError, match="not issued for this private key"):
+    with pytest.raises(CertificateError, match="not issued for this private key"):
         SigningKey(KEY, certificate_for(PrivateKey(DSTU_PB_257, 777)))
 
 
@@ -156,7 +156,7 @@ def test_certificate_without_key_id_cannot_sign():
     )
     fields = ("tbs_certificate", "signature_algorithm", "signature_value")
     no_ski = Certificate(asn1.Certificate({k: cert[k] for k in fields}).dump())
-    with pytest.raises(ValueError, match="subjectKeyIdentifier"):
+    with pytest.raises(CertificateError, match="subjectKeyIdentifier"):
         cades.build_signed_data(b"x", no_ski, KEY.sign)
 
 

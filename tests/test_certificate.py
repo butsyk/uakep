@@ -7,7 +7,7 @@ whole chain, on both the 257-bit and 431-bit curves.
 """
 
 import base64
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 from asn1crypto import core
@@ -364,3 +364,27 @@ def test_tax_numbers_given_twice_are_no_number():
     c = Certificate(edited_certificate(SIGN_CER, rename))
     assert c.subject["serial_number"] == ["TINUA-1234567890", "TINUA-0987654321"]
     assert c.drfo is None and c.edrpou is None
+
+
+def test_is_valid_at_needs_a_time_zone(tax_signer):
+    """Without a zone the time is anyone's guess, and uakep does not guess."""
+    for when in (datetime(2020, 7, 21), date(2020, 7, 21), "2020-07-21", None):
+        with pytest.raises(TypeError, match=r"^is_valid_at\(\) needs a datetime with a time zone"):
+            tax_signer.is_valid_at(when)
+    kyiv = timezone(timedelta(hours=3))
+    assert tax_signer.is_valid_at(datetime(2020, 7, 21, tzinfo=kyiv))
+    # valid until 2021-12-18 21:59:59 UTC, which is 00:59:59 the next day in Kyiv
+    assert tax_signer.is_valid_at(datetime(2021, 12, 19, 0, 59, 59, tzinfo=kyiv))
+    assert not tax_signer.is_valid_at(datetime(2021, 12, 19, 1, 0, 0, tzinfo=kyiv))
+
+
+def test_a_certificate_is_made_from_bytes_only():
+    der = data_file("czo", "DSTU_sign.cer")
+    for wrong in ("MIIF", 5, None):  # bytes(5) is five zero bytes, not a mistake Python reports
+        name = type(wrong).__name__
+        with pytest.raises(TypeError, match=rf"^der must be bytes, not {name}$"):
+            Certificate(wrong)
+        with pytest.raises(TypeError, match=rf"^data must be bytes, not {name}$"):
+            Certificate.load(wrong)
+    for kind in (bytearray, memoryview):
+        assert Certificate(kind(der)) == Certificate.load(kind(der)) == Certificate(der)

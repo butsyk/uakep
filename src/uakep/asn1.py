@@ -43,8 +43,22 @@ for _arc in ("1.2.804.2.1.1.1.1.3.1.1.2", "1.2.804.2.1.1.1.1.3.6.1.1.2"):
 MALFORMED = (ValueError, TypeError, KeyError, IndexError)
 
 
-class UnsupportedError(ValueError):
+class UakepError(ValueError):
+    """The base of every error uakep's API raises for input it refuses. Still a ValueError."""
+
+
+class UnsupportedError(UakepError):
     """Valid input that this version of uakep cannot handle (a cipher, another key algorithm)."""
+
+
+def as_bytes(value: object, name: str) -> bytes:
+    """``value`` as bytes; a TypeError naming the argument when it is not bytes.
+
+    ``bytes()`` alone takes too much: an int gives that many zero bytes.
+    """
+    if isinstance(value, bytes | bytearray | memoryview):
+        return bytes(value)
+    raise TypeError(f"{name} must be bytes, not {type(value).__name__}")
 
 
 class Pentanomial(core.Sequence):

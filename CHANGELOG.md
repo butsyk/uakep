@@ -10,13 +10,18 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 - `Certificate.subject_der`, the subject name exactly as encoded.
 - `Verified.unchecked_timestamps` counts the signature time-stamps that could not be checked because their TSA's certificate is missing. A `timestamp` of `None` used to mean either no time-stamp or one that could not be checked.
 - `verify()`, `unwrap()` and `check_timestamp()` take `tsa_certificates=`: a token that does not carry its TSA's certificate is checked with one from this list. ЦЗО's CAdES-T, -C and -X Long examples check out with the TSA certificate their X Long-Full examples carry. As in the CA lists, a certificate with a key other than ДСТУ 4145 is passed over, and a damaged one is a `CertificateError`.
+- `UakepError`, one class to catch every error uakep raises for input it refuses. `SignatureError`, `CertificateError`, `KeyFileError`, `TimeStampError` and `UnsupportedError` derive from it. It is a `ValueError`, as each of them was.
 
 ### Changed
 
 - `verify()` and `unwrap()` refuse a signer whose certificate does not allow signing, or was not valid when it signed: at the checked signature time-stamp, else at its signingTime attribute. Without either, its validity is not checked.
+- A value that must be bytes is checked. `sign()`, `verify()`, `unwrap()`, `check_timestamp()`, `Certificate()` and `Certificate.load()` take bytes, a bytearray or a memoryview; anything else is a `TypeError` that names the argument. So is a `load_key()` password that is neither a `str` nor bytes, and a `timestamp` function's answer that is not bytes. `verify("text")` used to raise a `SignatureError`, and `load_key(file, None)` an `AttributeError`.
+- `SigningKey()` raises `CertificateError` for a certificate issued for another key, and `sign()` raises it for a certificate without a subjectKeyIdentifier. Both used to raise a plain `ValueError`.
+- `Certificate.is_valid_at()` says what it needs when the datetime has no time zone. It is still a `TypeError`; the message used to be Python's "can't compare offset-naive and offset-aware datetimes". `verify()` names the cause in the same way when a signingTime attribute or a time-stamp has no time zone.
 
 ### Fixed
 
+- `sign(5, key)` signed five zero bytes, because `bytes(5)` is five zero bytes. It is now a `TypeError`.
 - `load_key()` opens a PKCS#12 file whose encrypted safe was made with a non-ASCII password in Windows-1251. About 1 such file in 256 used to be refused with the right password: the UTF-8 form, tried first, decrypted to bytes that began like DER and was taken for right. A wrong password on such a file now raises `WrongPasswordError`; about 1 time in 256 it used to raise a plain `KeyFileError`.
 - `load_key()` raises `KeyFileError` for a damaged encrypted PKCS#8 file, or a file whose outer structure is cut short. Such files used to raise a plain `ValueError` or `AttributeError`.
 
