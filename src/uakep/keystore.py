@@ -27,6 +27,10 @@ from .gost28147 import DEFAULT_SBOX, GOST28147
 from .gost34311 import gost34311, key6_kdf, pbkdf2
 
 _KEY_ALGORITHMS = {asn1.DSTU4145_LE, asn1.DSTU4145_KUPYNA}
+# The most PBKDF2 iterations a key file may ask for. The files CAs issue ask for 10 000, about
+# two seconds in pure Python; the count comes from the file, so without a limit a crafted one
+# could keep load_key() busy for days.
+MAX_PBKDF2_ITERATIONS = 100_000
 
 
 class KeyFileError(UakepError):
@@ -162,7 +166,15 @@ def _pbes2_decrypt(algorithm: asn1.AlgorithmIdentifier, data: bytes, password: b
         raise UnsupportedError(f"cipher {scheme['algorithm'].dotted}")
     cipher_params = scheme["parameters"].parse(asn1.Gost28147Params)
     sbox = cipher_params["dke"].native or DEFAULT_SBOX
-    key = pbkdf2(password, kdf_params["salt"].native, kdf_params["iteration_count"].native)
+    iterations = kdf_params["iteration_count"].native
+    if iterations < 1:
+        raise KeyFileError(f"the key file asks for {iterations} PBKDF2 iterations")
+    if iterations > MAX_PBKDF2_ITERATIONS:
+        raise UnsupportedError(
+            f"the key file asks for {iterations} PBKDF2 iterations, "
+            f"more than the {MAX_PBKDF2_ITERATIONS} uakep allows"
+        )
+    key = pbkdf2(password, kdf_params["salt"].native, iterations)
     return GOST28147(key, sbox).decrypt_cfb(cipher_params["iv"].native, data)
 
 

@@ -22,6 +22,7 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 ### Fixed
 
 - `sign(5, key)` signed five zero bytes, because `bytes(5)` is five zero bytes. It is now a `TypeError`.
+- `load_key()` no longer hangs on a key file that asks for a huge PBKDF2 iteration count. The count comes from the file: the files CAs issue ask for 10 000, about two seconds of work, and a crafted file could ask for days. More than 100 000 is now an `UnsupportedError`. A count below 1 is a `KeyFileError`; it used to be taken as 1.
 - `load_key()` opens a PKCS#12 file whose encrypted safe was made with a non-ASCII password in Windows-1251. About 1 such file in 256 used to be refused with the right password: the UTF-8 form, tried first, decrypted to bytes that began like DER and was taken for right. A wrong password on such a file now raises `WrongPasswordError`; about 1 time in 256 it used to raise a plain `KeyFileError`.
 - `load_key()` raises `KeyFileError` for a damaged encrypted PKCS#8 file, or a file whose outer structure is cut short. Such files used to raise a plain `ValueError` or `AttributeError`.
 

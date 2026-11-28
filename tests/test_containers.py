@@ -15,7 +15,7 @@ import pytest
 from asn1crypto import core
 from asn1crypto import keys as other_keys
 
-from uakep import asn1, cades
+from uakep import asn1, cades, keystore
 from uakep.asn1 import UnsupportedError
 from uakep.cades import SigningKey
 from uakep.certificate import Certificate, CertificateError
@@ -40,6 +40,7 @@ from .conftest import (
     off_curve_key,
     set_extension,
     set_public_key,
+    time_limit,
 )
 
 PFX = data_file("dstu-engine", "Key-6.pfx")
@@ -201,9 +202,11 @@ def _pbes2(
     kdf: str = asn1.PBKDF2,
     scheme: str = asn1.PBES2,
     iv: bytes = b"\x22" * 8,
+    iterations: int = 1,
 ):
+    """(algorithm, encrypted). ``iterations`` is the count written down; one round is run."""
     encrypted = _cipher(password).encrypt_cfb(iv, plain)
-    kdf_params = {"salt": SALT, "iteration_count": 1}
+    kdf_params = {"salt": SALT, "iteration_count": iterations}
     if prf is not None:
         kdf_params["prf"] = {"algorithm": prf, "parameters": core.Null()}
     params = asn1.Pbes2Params(
@@ -252,6 +255,43 @@ def test_pbes2_non_ascii_passwords_try_utf8_first():
 def test_pbes2_unsupported_profiles(kwargs):
     with pytest.raises(UnsupportedError):
         read_key_file(_encrypted_key(b"pw", **kwargs), "pw")
+
+
+def test_pbes2_iteration_count_has_a_limit(monkeypatch):
+    """The count comes from the file. The files CAs issue ask for 10 000; a crafted one could
+    ask for days of work. More than the limit is refused before any work is done."""
+    asked = []
+
+    def one_round(password, salt, iterations):
+        asked.append(iterations)
+        return pbkdf2(password, salt, 1)  # what the synthetic containers are made with
+
+    monkeypatch.setattr("uakep.keystore.pbkdf2", one_round)
+    most = keystore.MAX_PBKDF2_ITERATIONS
+    assert most == 100_000
+    (key,) = read_key_file(_encrypted_key(b"pw", iterations=most), "pw")[0]
+    assert key.d == KEY.d and asked == [most]
+    for count in (most + 1, 2**31):
+        with pytest.raises(UnsupportedError, match=rf"asks for {count} PBKDF2 iterations, more"):
+            read_key_file(_encrypted_key(b"pw", iterations=count), "pw")
+    assert asked == [most]
+
+
+@pytest.mark.parametrize("count", [0, -1])
+def test_pbes2_iteration_count_must_be_positive(count):
+    """Such a count used to be taken as 1."""
+    asks = rf"^the key file asks for {count} PBKDF2 iterations$"
+    with pytest.raises(KeyFileError, match=asks) as raised:
+        read_key_file(_encrypted_key(b"pw", iterations=count), "pw")
+    assert not isinstance(raised.value, WrongPasswordError)
+
+
+def test_pfx_with_a_huge_iteration_count_is_refused_in_time():
+    """Not patched: 2^31 rounds would take days."""
+    certificates = _encrypted_safe([_cert_bag(certificate_for(KEY))], iterations=2**31)
+    pfx = _pfx([_data_safe([_bag(asn1.KEY_BAG, _pkcs8())]), certificates])
+    with time_limit(5), pytest.raises(UnsupportedError, match="PBKDF2 iterations"):
+        load_key(pfx, "pw")
 
 
 def test_pbes2_other_scheme():
