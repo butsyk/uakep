@@ -10,6 +10,8 @@ one of the errors it documents: nothing else may escape.
   UnsupportedError.
 * Key files: load_key() gives a key, a KeyFileError or an UnsupportedError, and a
   CertificateError only for the certificate passed to it.
+* What a time-stamping service answers: sign() gives signed data, a TimeStampError or an
+  UnsupportedError.
 
 The damage is drawn from a fixed seed, so a failure can be replayed; UAKEP_MUTATION_ROUNDS sets
 how many per sample.
@@ -25,22 +27,30 @@ from uakep import (
     CertificateError,
     KeyFileError,
     SignatureError,
+    TimeStampError,
     UnsupportedError,
     asn1,
+    cades,
     load_key,
+    tsp,
     verify,
 )
+from uakep.curve import DSTU_PB_257
+from uakep.dstu4145 import PrivateKey
 from uakep.gost28147 import GOST28147
 from uakep.gost34311 import gost34311, key6_kdf
 from uakep.keystore import private_keys_from_pkcs8, read_key_file
 
 from .conftest import (
     CERTIFICATE_FIELDS,
+    LOCAL_TSA_YEARS,
+    LocalTsa,
     certificate_for,
     czo_chain,
     data_file,
     sample_tsa_certificate,
     time_limit,
+    timestamp_response,
 )
 from .test_containers import KEY, _encrypted_key, _pkcs8, sample_jks, sample_pfx
 from .test_keystore import _make_key6
@@ -234,3 +244,46 @@ def test_damaged_certificate_argument_fails_cleanly():
         except BaseException as exc:
             pytest.fail(f"{where}: {type(exc).__name__}: {exc}")
     assert refused > loaded, (refused, loaded)
+
+
+def _local_tsa_token():
+    """(token, what reads a response): a local TSA's token, read the way sign() reads it."""
+    signing = cades._Signing(b"<CHECK/>", certificate_for(KEY, valid=LOCAL_TSA_YEARS), KEY.sign)
+    tsa = LocalTsa(PrivateKey(DSTU_PB_257, 0x75A))
+    return tsp.token_from_response(tsa(*signing.timestamp_request())), signing.signed_data
+
+
+def _tax_token():
+    """(token, what reads a response): the tax receipt's own token, checked on its own."""
+    signer_info = asn1.ContentInfo.load(data_file("tax", "receipt.xml.signed"))["content"][
+        "signer_infos"
+    ][0]
+    signature = signer_info["signature"].native
+
+    def read(response: bytes):
+        return cades.check_timestamp(tsp.token_from_response(response), signature)
+
+    return signer_info["unsigned_attrs"][0]["values"][0].dump(), read
+
+
+TSA_TOKENS = {"a local TSA": _local_tsa_token, "the tax receipt's token": _tax_token}
+
+
+@pytest.mark.parametrize("name", TSA_TOKENS)
+def test_damaged_tsa_responses_fail_cleanly(name):
+    """The answer comes over the network, from a server uakep does not run."""
+    token, read = TSA_TOKENS[name]()
+    good = timestamp_response(token)
+    assert read(good)
+    taken = refused = 0
+    for where, damaged in _rounds(good, name):
+        try:
+            with time_limit(10):
+                read(damaged)
+            taken += 1
+        except (TimeStampError, UnsupportedError):
+            refused += 1
+        except BaseException as exc:
+            pytest.fail(f"{where}: {type(exc).__name__}: {exc}")
+    # The local TSA's token does not name its certificate by hash, so damage there goes unseen.
+    assert refused > taken, (refused, taken)

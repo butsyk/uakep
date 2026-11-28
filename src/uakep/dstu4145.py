@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
+from typing import cast
 
 from .curve import Curve, InvalidPointError, Point
 
@@ -108,7 +109,8 @@ class PrivateKey:
 
     def public_key(self) -> PublicKey:
         curve = self.curve
-        return PublicKey(curve, curve.negate(curve.mul(curve.pad_scalar(self.d), curve.base)))
+        point = curve.negate(curve.mul(curve.pad_scalar(self.d), curve.base))
+        return PublicKey(curve, cast(Point, point))  # d*G is a point: 0 < d < n
 
     def sign(self, digest: bytes, *, nonce: int | None = None) -> bytes:
         """Sign a hash value; returns ``r || s``. ``nonce`` is for known-answer tests only."""

@@ -10,6 +10,7 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 - `Certificate.subject_der`, the subject name exactly as encoded.
 - `Verified.unchecked_timestamps` counts the signature time-stamps that could not be checked because their TSA's certificate is missing. A `timestamp` of `None` used to mean either no time-stamp or one that could not be checked.
 - `verify()`, `unwrap()` and `check_timestamp()` take `tsa_certificates=`: a token that does not carry its TSA's certificate is checked with one from this list. ЦЗО's CAdES-T, -C and -X Long examples check out with the TSA certificate their X Long-Full examples carry. As in the CA lists, a certificate with a key other than ДСТУ 4145 is passed over, and a damaged one is a `CertificateError`.
+- `python -m uakep check FILE...` checks, offline, that uakep reads your key files. It reads each key file and certificate, pairs the keys with the certificates, and has every signing pair sign and verify a test string. Its output leaves out names, РНОКПП, serial numbers and key material, so it is safe to paste into an issue.
 - `UakepError`, one class to catch every error uakep raises for input it refuses. `SignatureError`, `CertificateError`, `KeyFileError`, `TimeStampError` and `UnsupportedError` derive from it. It is a `ValueError`, as each of them was.
 
 ### Changed

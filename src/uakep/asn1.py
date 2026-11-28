@@ -9,6 +9,7 @@ key attributes they are big-endian.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from asn1crypto import core, tsp, x509
 
@@ -423,7 +424,7 @@ def curve_from_spec(spec: CurveSpec, *, little_endian: bool = True) -> Curve:
     else:
         p = poly.chosen
         ks = (p["k"].native, p["j"].native, p["l"].native)
-    order = "little" if little_endian else "big"
+    order: Literal["little", "big"] = "little" if little_endian else "big"
     m = ec["field"]["m"].native
     if not MIN_FIELD_DEGREE <= m <= MAX_FIELD_DEGREE:
         # Checked before any arithmetic: its cost grows with m, and m comes from the file.
