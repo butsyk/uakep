@@ -4,6 +4,15 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
+Milestone 0.2 is reached: the live fiscal server accepted signed commands made with a real seller's key. The code is the same as in 0.1.3.
+
+### Changed
+
+- uakep is Beta, no longer Alpha, in the README's Status and in the package's classifier. The API may still change before 1.0.
+- Roadmap: the gate of milestone 0.2 is now what the live server proved, that it accepts signed commands made with a real key. A test shift, the old gate, is the gate of a new milestone 0.3, and «More key files» moves to 0.4. Documents, which carry a time-stamp, are not yet proven on the live server.
+
 ## [0.1.3] - 2026-11-28
 
 ### Added
@@ -70,7 +79,8 @@ The first release.
 
 Not yet proven: a test shift accepted by the fiscal server with a real key, the gate of milestone 0.2.
 
-[Unreleased]: https://github.com/butsyk/uakep/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/butsyk/uakep/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/butsyk/uakep/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/butsyk/uakep/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/butsyk/uakep/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/butsyk/uakep/compare/v0.1.0...v0.1.1
