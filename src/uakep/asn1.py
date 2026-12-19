@@ -33,10 +33,16 @@ IIT_KEY_BITS = "1.3.6.1.4.1.19398.1.1.2.3"
 MIN_FIELD_DEGREE, MAX_FIELD_DEGREE = 163, 509
 
 # Named curves: the ten standard curves, numbered 0 to 9 in the order of their field degrees,
-# under the ГОСТ 34.311 and Купина arcs.
+# under four arcs: ДСТУ 4145 with ГОСТ 34.311, and with Купина-256, -384 and -512.
 _CURVE_SIZES = (163, 167, 173, 179, 191, 233, 257, 307, 367, 431)
+_CURVE_ARCS = (
+    "1.2.804.2.1.1.1.1.3.1.1.2",
+    "1.2.804.2.1.1.1.1.3.6.1.1.2",
+    "1.2.804.2.1.1.1.1.3.6.2.1.2",
+    "1.2.804.2.1.1.1.1.3.6.3.1.2",
+)
 CURVE_OIDS: dict[str, str] = {}
-for _arc in ("1.2.804.2.1.1.1.1.3.1.1.2", "1.2.804.2.1.1.1.1.3.6.1.1.2"):
+for _arc in _CURVE_ARCS:
     for _i, _m in enumerate(_CURVE_SIZES):
         CURVE_OIDS[f"{_arc}.{_i}"] = f"DSTU_PB_{_m}"
 

@@ -108,6 +108,29 @@ def official_curves() -> dict[int, tuple]:
     return curves
 
 
+def official_curve_oids() -> dict[str, int]:
+    """The OIDs that name a standard curve in a polynomial basis, each with its field degree.
+
+    Read from table 2 of the same text (tests/data/oid-requirements) and nothing else. A row is
+    a description that gives the degree, a label, which the page may wrap, and the OID.
+    """
+    lines = data_file("oid-requirements", "table2-asymmetric.txt").decode().splitlines()
+    described = "Ступінь розширення основного поля стандартної еліптичної кривої m="
+    oids = {}
+    for at, line in enumerate(lines):
+        if not line.startswith(described):
+            continue
+        m = int(line.removeprefix(described))
+        end = next(i for i in range(at + 1, len(lines)) if re.fullmatch(r"[0-9.]+", lines[i]))
+        label = "".join(lines[at + 1 : end])
+        if label.endswith("(ONB)"):
+            continue  # an optimal normal basis: not what uakep reads
+        assert label.endswith(f"m{m}(PB)"), label
+        assert lines[end] not in oids
+        oids[lines[end]] = m
+    return oids
+
+
 def certificate_for(key, template="DSTU_sign.cer", *, valid=None):
     """A copy of a certificate carrying ``key``'s public key and key identifier.
 

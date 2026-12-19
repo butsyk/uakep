@@ -4,6 +4,10 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Added
+
+- A key file or certificate may name its curve by an OID under the Купина-384 or Купина-512 arc, `1.2.804.2.1.1.1.1.3.6.2.1.2` and `1.2.804.2.1.1.1.1.3.6.3.1.2`. The official OID table numbers the ten standard curves under four arcs; uakep knew two, ГОСТ 34.311 and Купина-256, and refused the other two as an unknown curve. This is about the curve's name only: a key or signature whose algorithm is ДСТУ 4145 with Купина-384 or Купина-512 is still refused, as no official sample exists to check one against.
+
 ## [0.2.0] - 2026-11-30
 
 Milestone 0.2 is reached: the live fiscal server accepted signed commands made with a real seller's key. The code is the same as in 0.1.3.

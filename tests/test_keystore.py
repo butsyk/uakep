@@ -23,7 +23,7 @@ from uakep.keystore import (
     read_key6,
 )
 
-from .conftest import data_file, official_curves
+from .conftest import data_file, official_curve_oids, official_curves
 
 KEY6 = data_file("dstu-engine", "Key-6.dat")
 # IIT's key identifiers, stored in Key-6.dat as attributes 1.3.6.1.4.1.19398.1.1.2.1 and .2.5
@@ -193,18 +193,24 @@ def test_pkcs8_rejects_other_algorithms_and_curves():
         private_keys_from_pkcs8(b"\x30\x00")
 
 
-@pytest.mark.parametrize("arc", ["1.2.804.2.1.1.1.1.3.1.1.2", "1.2.804.2.1.1.1.1.3.6.1.1.2"])
-def test_named_curve_oids_follow_the_official_numbering(arc):
-    """Both arcs, ГОСТ 34.311 and Купина-256, number the ten curves as table 7 does."""
-    for number, (m, *_) in official_curves().items():
-        spec = asn1.CurveSpec(name="named", value=f"{arc}.{number}")
+def test_named_curve_oids_follow_the_official_numbering():
+    """Table 2 names the ten curves under four arcs: ДСТУ 4145 with ГОСТ 34.311, and with
+    Купина-256, -384 and -512. Each arc numbers them as table 7 does."""
+    oids = official_curve_oids()
+    curves = official_curves()
+    assert {oid: f"DSTU_PB_{m}" for oid, m in oids.items()} == asn1.CURVE_OIDS
+    arcs = {oid.rpartition(".")[0] for oid in oids}
+    assert len(arcs) == 4 and len(oids) == 40
+    for oid, m in oids.items():
+        assert curves[int(oid.rpartition(".")[2])][0] == m  # the two tables agree
+        spec = asn1.CurveSpec(name="named", value=oid)
         curve = asn1.curve_from_spec(spec)
         assert curve is NAMED_CURVES[f"DSTU_PB_{m}"]
         (key,) = private_keys_from_pkcs8(_pkcs8(5, spec))
         assert key.curve is curve
-    assert len(asn1.CURVE_OIDS) == 20
-    with pytest.raises(UnsupportedError, match="unknown curve"):
-        asn1.curve_from_spec(asn1.CurveSpec(name="named", value=f"{arc}.10"))
+    for arc in arcs:
+        with pytest.raises(UnsupportedError, match="unknown curve"):
+            asn1.curve_from_spec(asn1.CurveSpec(name="named", value=f"{arc}.10"))
 
 
 def test_pkcs8_attribute_key_needs_both_attributes():
