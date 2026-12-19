@@ -4,6 +4,8 @@ Notable changes to uakep, newest first. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
 ### Added
 
 - A key file or certificate may name its curve by an OID under the Купина-384 or Купина-512 arc, `1.2.804.2.1.1.1.1.3.6.2.1.2` and `1.2.804.2.1.1.1.1.3.6.3.1.2`. The official OID table numbers the ten standard curves under four arcs; uakep knew two, ГОСТ 34.311 and Купина-256, and refused the other two as an unknown curve. This is about the curve's name only: a key or signature whose algorithm is ДСТУ 4145 with Купина-384 or Купина-512 is still refused, as no official sample exists to check one against.
@@ -83,7 +85,8 @@ The first release.
 
 Not yet proven: a test shift accepted by the fiscal server with a real key, the gate of milestone 0.2.
 
-[Unreleased]: https://github.com/butsyk/uakep/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/butsyk/uakep/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/butsyk/uakep/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/butsyk/uakep/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/butsyk/uakep/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/butsyk/uakep/compare/v0.1.1...v0.1.2
