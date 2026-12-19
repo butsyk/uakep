@@ -11,8 +11,12 @@ itself, the TSA's in the X_Long-Full tokens. The tax sample's TSA certificate is
 by ЦЗО's real root, not by the signer's CA. That CA's certificate is not published with the
 samples, so here the tax samples come from a CA nobody trusts.
 
-Synthetic chains signed with test keys cover the rest: a certificate signed over Купина, CAs and
-signers outside their validity, a certificate not meant for signing.
+ЦЗО's test root and CA of 2025 sign over Купина: the root its own certificate and the CA's, the
+CA the two test certificates ЦЗО offers since 2026. No example is signed with those two, so
+their chain is checked link by link.
+
+Synthetic chains signed with test keys cover the rest: verify() on a certificate signed over
+Купина, CAs and signers outside their validity, a certificate not meant for signing.
 """
 
 from datetime import UTC, datetime
@@ -24,7 +28,7 @@ from uakep import asn1, cades, unwrap
 from uakep.asn1 import UnsupportedError
 from uakep.cades import SignatureError
 from uakep.certificate import Certificate, CertificateError
-from uakep.curve import DSTU_PB_257
+from uakep.curve import DSTU_PB_257, DSTU_PB_431
 from uakep.dstu4145 import PrivateKey
 from uakep.gost34311 import gost34311
 from uakep.kupyna import kupyna256
@@ -274,6 +278,45 @@ def test_a_checked_stamp_outranks_the_signing_time():
         cades.verify(_sign(early, signing_time=_utc(2019, 1, 1), tsa=tsa))
 
 
+# -- ЦЗО's test root and CA of 2025: every link signed over Купина ---------------------------
+
+KUPYNA_ROOT = Certificate.load(data_file("czo", "CAO-Test-2025.cer"))
+KUPYNA_CA = Certificate.load(data_file("czo", "CAO-CA-Test-2025.cer"))
+
+
+def test_czo_root_of_2025_signed_itself_and_its_ca():
+    """The root's key is on the 431-bit curve, so a 256-bit hash is signed with a longer key."""
+    for certificate in (KUPYNA_ROOT, KUPYNA_CA):
+        assert certificate.signature_algorithm == asn1.DSTU4145_KUPYNA
+        assert certificate.authority_key_identifier == KUPYNA_ROOT.subject_key_identifier
+        assert cades._issued_by(certificate, KUPYNA_ROOT)
+    assert KUPYNA_ROOT.public_key.curve is DSTU_PB_431
+    assert not cades._issued_by(KUPYNA_ROOT, KUPYNA_CA)
+    assert not cades._issued_by(KUPYNA_CA, KUPYNA_CA)
+    assert not cades._issued_by(KUPYNA_CA, ROOT)  # the root of 2021 has another name
+    same_name = certificate_for(PrivateKey(DSTU_PB_431, 0xC0FFEE), KUPYNA_ROOT, valid=ALWAYS)
+    assert not cades._issued_by(KUPYNA_CA, same_name)  # the root's name, but not its key
+
+
+@pytest.mark.parametrize("name", ["DSTU-7564_sign.cer", "DSTU-7564_encryption.cer"])
+def test_czo_ca_of_2025_issued_the_kupyna_test_certificates(name):
+    certificate = Certificate.load(data_file("czo", name))
+    assert certificate.signature_algorithm == asn1.DSTU4145_KUPYNA
+    assert certificate.authority_key_identifier == KUPYNA_CA.subject_key_identifier
+    assert cades._issuer_problem(certificate, (KUPYNA_CA,), _utc(2026, 5, 1)) is None
+    late = cades._issuer_problem(certificate, (KUPYNA_CA,), _utc(2025, 12, 1))
+    assert late == "was issued by a CA whose certificate was not valid at that time"
+    not_issued = "was not issued by a trusted CA"
+    for others in ((KUPYNA_ROOT,), (CA, ROOT), (certificate_for(CA_KEY, KUPYNA_CA, valid=ALWAYS),)):
+        assert cades._issuer_problem(certificate, others, None) == not_issued
+
+    def renumber(tbs):
+        tbs["serial_number"] = tbs["serial_number"].native + 1
+
+    changed = Certificate(edited_certificate(certificate.der, renumber))
+    assert cades._issuer_problem(changed, (KUPYNA_CA,), None) == not_issued
+
+
 # -- synthetic chains -----------------------------------------------------------------------
 
 
@@ -303,7 +346,8 @@ def test_without_a_known_time_the_ca_validity_is_not_checked():
 
 
 def test_certificates_signed_over_kupyna():
-    """…3.6.1.1 is ДСТУ 4145 over Купина-256. No CA certificate in the official data signs so."""
+    """…3.6.1.1 is ДСТУ 4145 over Купина-256. ЦЗО's CA of 2025 signs so, but nothing it issued
+    signed an example; this is the same check through verify()."""
     signer = _issued_signer(algorithm=asn1.DSTU4145_KUPYNA, digest=kupyna256)
     assert cades.verify(_sign(signer), trusted=[TEST_CA])
     over_gost = _issued_signer(algorithm=asn1.DSTU4145_KUPYNA, digest=gost34311)
